@@ -3,6 +3,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use crate::{
+    alarms::said,
     feeds::Trouble,
     model::{Item, Look},
     paint::{rgb, Align, Cache, Canvas, Color, Face, Icon, Sprite, BLACK, WHITE},
@@ -10,16 +11,33 @@ use crate::{
     tally::Tally,
 };
 
-const LINE: Color = rgb(0x1a1d27);
+/// Le fond de l'écran, entre les cartes.
+pub const GROUND: Color = rgb(0x07080c);
+const CARD: Color = rgb(0x11141d);
+const FOOT: Color = rgb(0x181c28);
 const PGM: Color = rgb(0xe3203c);
 const PVW: Color = rgb(0x17a04b);
-const BAND: Color = rgb(0x10131a);
-const NAME: Color = rgb(0xf2f4fa);
+const ON_AIR: Color = rgb(0xff3b52);
+const READY: Color = rgb(0x22c55e);
+/// L'alarme : le bandeau, l'icône dans la liste.
+const RED: Color = rgb(0xd3203a);
+const AMBER: Color = rgb(0xd97a0b);
+const LOST: Color = rgb(0xff5470);
+const FROZEN: Color = rgb(0xfb923c);
+const NOTHING: Color = rgb(0x0c0e15);
+const QUIET: Color = rgb(0x59627c);
+const NAME: Color = rgb(0xf4f6fb);
+const INFO: Color = rgb(0x898c93);
+const MARK: Color = rgb(0x7f879d);
 const SHADOW: Color = rgb(0x080a0f);
-const EL: Color = rgb(0x0b0d14);
 const DIM: Color = rgb(0x9aa1b6);
 const WARN: Color = rgb(0xffc14d);
-const LOST: Color = rgb(0xff5b72);
+const PLAYED: Color = rgb(0x8fa3ff);
+const TO_PLAY: Color = rgb(0x1f2331);
+
+/// L'écart entre un élément et sa carte, et ses coins, en points de l'écran.
+const GAP: i32 = 6;
+const RADIUS: f32 = 12.0;
 
 /// Ce qui se dessine dans un élément à cet instant.
 pub enum What {
@@ -36,12 +54,13 @@ pub enum What {
         text: String,
     },
     Air {
-        name: String,
         title: String,
-        next: String,
         left: String,
-        /// La part jouée.
+        /// La part jouée, et est-ce à l'antenne.
         part: f32,
+        on: bool,
+        /// Ce qui suit : l'heure, le nom, la durée.
+        after: Vec<[String; 3]>,
     },
     Text(String),
     Logo(Option<Arc<Sprite>>),
@@ -49,7 +68,8 @@ pub enum What {
         v: Vec<f32>,
         lufs: String,
     },
-    Alarms(Vec<(String, &'static str)>),
+    /// Le nom, quoi, depuis combien de temps, déjà vue.
+    Alarms(Vec<(String, Trouble, String, bool)>),
 }
 
 pub struct Tile {
@@ -58,7 +78,9 @@ pub struct Tile {
     pub tally: Option<Tally>,
     pub format: String,
     pub levels: Vec<f32>,
+    /// Ce qui ne va pas, et depuis combien de temps.
     pub trouble: Option<(Trouble, String)>,
+    pub lufs: Option<String>,
     pub tc: Option<String>,
     /// L'image de chaque trame (une seule en progressif), et comment la réduire.
     pub pics: Vec<(Arc<Pic>, Scan)>,
@@ -69,33 +91,70 @@ pub struct Cell {
     /// En points de l'image composée (x, y, x fin, y fin), et dans l'écran (largeur, hauteur).
     at: [i32; 4],
     size: (f32, f32),
+    /// La place de l'image d'une source.
+    pic: [i32; 4],
+    radius: f32,
     pub what: What,
 }
 
 /// La taille du bandeau du nom, en points de l'écran.
 fn unit(h: f32) -> f32 {
-    (h * 0.095).clamp(20.0, 46.0).round()
+    (h * 0.095).clamp(27.0, 44.0).round()
 }
 
-/// La place de l'image dans son élément (sans le bandeau du dessous), en points de l'image composée.
-pub fn picture_at(i: &Item, look: &Look, k: f32) -> Rect {
-    let [x0, y0, x1, mut y1] = frame_at(i, k);
-    if look.name == "dessous" {
-        y1 -= (unit(i.h as f32) * k).round() as i32;
-    }
-    Rect { x: x0 as usize, y: y0 as usize, w: (x1 - x0).max(0) as usize, h: (y1 - y0).max(0) as usize }
+/// Un élément qui prend tout l'écran : ni marge, ni coins.
+fn whole(i: &Item) -> bool {
+    (i.x, i.y) == (0, 0) && matches!((i.w, i.h), (1920, 1080) | (1080, 1920))
 }
 
-/// Un élément dans l'image composée ; ses bords verticaux tombent sur des paires de points.
+/// La carte d'un élément dans l'image composée ; ses bords verticaux tombent sur des paires de points.
 fn frame_at(i: &Item, k: f32) -> [i32; 4] {
+    let g = if whole(i) || i.w <= 4 * GAP || i.h <= 4 * GAP { 0 } else { GAP };
     let even = |v: i32| ((v as f32 * k / 2.0).round() * 2.0) as i32;
     let near = |v: i32| (v as f32 * k).round() as i32;
-    [even(i.x), near(i.y), even(i.x + i.w), near(i.y + i.h)]
+    [even(i.x + g), near(i.y + g), even(i.x + i.w - g), near(i.y + i.h - g)]
+}
+
+/// La largeur gardée à côté de l'image pour les niveaux, en points de l'écran (0 : aucune).
+fn gutter(w: f32, h: f32, look: &Look) -> f32 {
+    if look.vu == 0 || look.name != "dessous" {
+        return 0.0;
+    }
+    let least = 28.0 + 6.0 * look.vu as f32;
+    let u = unit(h + 2.0 * GAP as f32);
+    (w - (h - u) * 16.0 / 9.0).clamp(least, (u * 2.2).max(least)).min(w / 2.0)
+}
+
+/// La place de l'image dans sa carte : au-dessus du bandeau, à côté des niveaux.
+fn picture_box(i: &Item, look: &Look, k: f32) -> [i32; 4] {
+    let [mut x0, y0, mut x1, mut y1] = frame_at(i, k);
+    let g = ((gutter((x1 - x0) as f32 / k, (y1 - y0) as f32 / k, look) * k / 2.0).round() * 2.0) as i32;
+    if look.left {
+        x0 += g;
+    } else {
+        x1 -= g;
+    }
+    if look.name == "dessous" {
+        y1 = (y1 - (unit(i.h as f32) * k).round() as i32).max(y0);
+    }
+    [x0, y0, x1, y1]
+}
+
+pub fn picture_at(i: &Item, look: &Look, k: f32) -> Rect {
+    let [x0, y0, x1, y1] = picture_box(i, look, k);
+    Rect { x: x0 as usize, y: y0 as usize, w: (x1 - x0).max(0) as usize, h: (y1 - y0).max(0) as usize }
 }
 
 impl Cell {
     pub fn new(i: &Item, k: f32, what: What) -> Cell {
-        Cell { at: frame_at(i, k), size: (i.w as f32, i.h as f32), what }
+        let pic = if let What::Source(t) = &what { picture_box(i, &t.look, k) } else { [0; 4] };
+        Cell {
+            at: frame_at(i, k),
+            size: (i.w as f32, i.h as f32),
+            pic,
+            radius: if whole(i) { 0.0 } else { RADIUS },
+            what,
+        }
     }
 
     pub fn draw(&self, cv: &mut Canvas, k: &mut Cache, z: f32, row: &mut Vec<u16>) {
@@ -106,7 +165,7 @@ impl Cell {
         let screen = cv.clip;
         cv.clip = [x0.max(0), y0.max(0), x1.min(cv.w as i32), y1];
         let (w, h) = (x1 - x0, y1 - y0);
-        let b = (2.0 * z).round() as i32;
+        let corners = cv.corners(self.at, (self.radius * z / 2.0).round() as i32 * 2);
         // Les mesures de l'éditeur, en points de l'écran, puis à l'échelle de l'image.
         let (sw, sh) = self.size;
         let f = |a: f32, b: f32| (sh * a).min(sw * b) * z;
@@ -115,7 +174,6 @@ impl Cell {
             What::Source(t) => {
                 self.tile(t, cv, k, z, row);
             }
-            What::Empty => cv.fill(x0, y0, w, h, rgb(0x0e1017)),
             What::Logo(s) => {
                 if let Some(s) = s {
                     s.draw(cv, x0 + (w - s.w as i32) / 2, y0 + (h - s.h as i32) / 2);
@@ -123,7 +181,7 @@ impl Cell {
                 cv.clip = screen;
                 return;
             }
-            _ => cv.fill(x0, y0, w, h, EL),
+            _ => cv.fill(x0, y0, w, h, CARD),
         }
         match &self.what {
             What::Clock { text } => {
@@ -159,25 +217,12 @@ impl Cell {
                 cv.text(k, Face::Semi, a, a * 0.05, cx, top + a * 0.56, Align::Center, DIM, &label);
                 cv.text(k, Face::Mono, b, 0.0, cx, top + a * 1.12 + b * 0.56, Align::Center, WARN, text);
             }
-            What::Air { name, title, next, left, part } => {
-                let (a, b, c) = (f(0.15, 0.03), f(0.23, 0.045), f(0.5, 0.11));
-                let pad = w as f32 * 0.035;
-                let top = cy - (a * 1.12 + 6.0 * z + b * 1.12) / 2.0;
-                let time = k.width(Face::Mono, c, 0.0, left);
-                let room = (w as f32 - pad * 2.0 - time) / 2.0 - b;
-                for (i, (small, big, col)) in
-                    [(name.as_str(), title, WHITE), ("SUIVANT", next, rgb(0xaeb3c2))].into_iter().enumerate()
-                {
-                    let x = x0 as f32 + pad + i as f32 * (room + b);
-                    let small = k.clip(Face::Semi, a, a * 0.05, small, room);
-                    let big = k.clip(Face::Bold, b, 0.0, big, room);
-                    cv.text(k, Face::Semi, a, a * 0.05, x, top + a * 0.56, Align::Left, DIM, &small);
-                    cv.text(k, Face::Bold, b, 0.0, x, top + a * 1.12 + 6.0 * z + b * 0.56, Align::Left, col, &big);
+            What::Air { title, left, part, on, after } => {
+                if sw > sh * 8.0 {
+                    self.strip(cv, k, z, title, left, *part, after);
+                } else {
+                    self.list(cv, k, z, (title, left, *part, *on), after);
                 }
-                cv.text(k, Face::Mono, c, 0.0, x1 as f32 - pad, cy, Align::Right, WHITE, left);
-                let ph = (h as f32 * 0.06).round() as i32;
-                cv.fill(x0, y1 - ph, w, ph, rgb(0x1f2331));
-                cv.fill(x0, y1 - ph, (w as f32 * part.clamp(0.0, 1.0)) as i32, ph, rgb(0x8fa3ff));
             }
             What::Text(t) => {
                 let px = f(0.5, 0.12);
@@ -189,34 +234,30 @@ impl Cell {
                 let (a, b) = (f(0.2, 0.1), f(0.1, 0.05));
                 let tw = k.width(Face::Mono, a, 0.0, "−88,8");
                 let bars = w as f32 - px * 3.0 - tw;
-                meters(cv, [x0 as f32 + px, y0 as f32 + py, bars, h as f32 - py * 2.0], 8, v, 3.0 * z);
+                meters(cv, [x0 as f32 + px, y0 as f32 + py, bars, h as f32 - py * 2.0], 8, v, 3.0 * z, z);
                 let x = x1 as f32 - px - tw;
                 let top = cy - (a + b) * 0.56;
                 cv.text(k, Face::Mono, a, 0.0, x + tw, top + a * 0.56, Align::Right, WHITE, lufs);
                 cv.text(k, Face::Semi, b, b * 0.05, x + tw, top + a * 1.12 + b * 0.56, Align::Right, DIM, "LUFS");
             }
             What::Alarms(l) => {
-                let px = f(0.13, 0.06);
-                let mut y = y0 as f32 + px * 0.9;
-                for (name, what) in l {
-                    let (l, r) = (x0 as f32 + px * 0.9, x1 as f32 - px * 0.9);
-                    let size = f(0.14, 0.07);
-                    let mid = y + px * 0.56;
-                    cv.icon(k, Icon::Alert, l, mid, size, LOST);
-                    let ww = k.width(Face::Bold, px, 0.0, what);
-                    cv.text(k, Face::Bold, px, 0.0, r, mid, Align::Right, DIM, what);
-                    let name = k.clip(Face::Bold, px, 0.0, name, r - l - size - ww - px);
-                    cv.text(k, Face::Bold, px, 0.0, l + size + px * 0.5, mid, Align::Left, WHITE, &name);
-                    y += px * 1.72;
+                let s = (sw / 640.0).min(sh / 120.0);
+                let lines = (h as f32 / (50.0 * s * z)).floor().max(1.0);
+                let (step, s) = (h as f32 / lines, s * z);
+                let (l0, r0) = (x0 as f32 + 24.0 * s, x1 as f32 - 24.0 * s);
+                for (i, (name, what, since, seen)) in l.iter().take(lines as usize).enumerate() {
+                    let y = y0 as f32 + (i as f32 + 0.5) * step;
+                    let ink = if *what == Trouble::Frozen { FROZEN } else { LOST };
+                    cv.icon(k, Icon::Alert, l0, y, 26.0 * s, if *seen { DIM } else { ink });
+                    let half = (r0 - l0 - 42.0 * s) * 0.45;
+                    let name = k.clip(Face::Bold, 26.0 * s, 0.0, name, half - 16.0 * s);
+                    let ink = if *seen { DIM } else { WHITE };
+                    cv.text(k, Face::Bold, 26.0 * s, 0.0, l0 + 42.0 * s, y, Align::Left, ink, &name);
+                    cv.text(k, Face::Semi, 26.0 * s, 0.0, l0 + 42.0 * s + half, y, Align::Left, DIM, said(*what));
+                    cv.text(k, Face::Mono, 24.0 * s, 0.0, r0, y, Align::Right, DIM, since);
                 }
             }
             _ => {}
-        }
-        // Le trait autour de chaque élément.
-        for (x, y, w, h) in
-            [(x0, y0, w, b), (x0, y1 - b, w, b), (x0, y0 + b, b, h - 2 * b), (x1 - b, y0 + b, b, h - 2 * b)]
-        {
-            cv.fill(x, y, w, h, LINE);
         }
         if let What::Source(t) = &self.what {
             if let (Some(c), "cadre") = (t.tally.map(color), t.look.tally.as_str()) {
@@ -229,21 +270,85 @@ impl Cell {
             }
         }
         cv.clip = screen;
+        cv.rounded(&corners);
+    }
+
+    /// Le conducteur sur une ligne : ce qui passe, ce qui en reste, les deux suivants.
+    #[allow(clippy::too_many_arguments)]
+    fn strip(&self, cv: &mut Canvas, k: &mut Cache, z: f32, title: &str, left: &str, part: f32, after: &[[String; 3]]) {
+        let [x0, y0, x1, y1] = self.at.map(|v| v as f32);
+        let s = (self.size.1 / 90.0).min(self.size.0 / 1100.0) * z;
+        let (cy, gap) = ((y0 + y1) / 2.0, 34.0 * s);
+        let mut x = x0 + 28.0 * s;
+        let title = k.clip(Face::Bold, 32.0 * s, 0.0, title, (x1 - x0) * 0.32);
+        x += cv.text(k, Face::Bold, 32.0 * s, 0.0, x, cy, Align::Left, WHITE, &title) + gap;
+        x += cv.text(k, Face::Mono, 36.0 * s, 0.0, x, cy, Align::Left, WARN, left) + gap;
+        // Les suivants à droite, tant que la barre garde sa place.
+        let mut end = x1 - 28.0 * s;
+        let mut l = vec![];
+        for [time, name, _] in after.iter().take(2) {
+            let name = k.clip(Face::Semi, 28.0 * s, 0.0, name, (x1 - x0) * 0.2);
+            let time_w = if time.is_empty() { 0.0 } else { k.width(Face::Mono, 26.0 * s, 0.0, time) + 12.0 * s };
+            l.push((time, time_w, k.width(Face::Semi, 28.0 * s, 0.0, &name), name));
+        }
+        while l.iter().map(|n| n.1 + n.2 + gap).sum::<f32>() > end - x - 160.0 * s && l.pop().is_some() {}
+        for (time, time_w, name_w, name) in l.iter().rev() {
+            cv.text(k, Face::Semi, 28.0 * s, 0.0, end - name_w, cy, Align::Left, WHITE, name);
+            cv.text(k, Face::Mono, 26.0 * s, 0.0, end - name_w - time_w, cy, Align::Left, DIM, time);
+            end -= name_w + time_w + gap;
+        }
+        bar(cv, [x, cy - 4.0 * s, end - x, 8.0 * s], part);
+    }
+
+    /// Le conducteur sur plusieurs lignes : ce qui passe, puis ce qui suit.
+    fn list(
+        &self,
+        cv: &mut Canvas,
+        k: &mut Cache,
+        z: f32,
+        (title, left, part, on): (&str, &str, f32, bool),
+        after: &[[String; 3]],
+    ) {
+        let (rows, s) = lines(self.size.0, self.size.1);
+        let s = s * z;
+        let [x0, y0, x1, _] = self.at.map(|v| v as f32);
+        let (l, r, y0) = (x0 + 30.0 * s, x1 - 30.0 * s, y0 - 6.0 * z);
+        let (big, y) = (38.0 * s, y0 + 53.0 * s);
+        let time = cv.text(k, Face::Mono, big, 0.0, r, y, Align::Right, WARN, left);
+        let mut x = l;
+        if on {
+            let d = big * 0.3;
+            cv.stroke(k, [x + d, y, x + d, y], d, ON_AIR);
+            x += big * 1.1;
+        }
+        let title = k.clip(Face::Bold, big, 0.0, title, r - x - time - big);
+        cv.text(k, Face::Bold, big, 0.0, x, y, Align::Left, WHITE, &title);
+        bar(cv, [l, y0 + 80.0 * s, r - l, 7.0 * s], part);
+        for (i, [at, name, long]) in after.iter().take(rows).enumerate() {
+            let y = y0 + (120.0 + 50.0 * i as f32) * s;
+            let w = cv.text(k, Face::Mono, 27.0 * s, 0.0, r, y, Align::Right, DIM, long);
+            cv.text(k, Face::Mono, 27.0 * s, 0.0, l, y, Align::Left, DIM, at);
+            let name = k.clip(Face::Semi, 31.0 * s, 0.0, name, r - l - 120.0 * s - w - 20.0 * s);
+            cv.text(k, Face::Semi, 31.0 * s, 0.0, l + 120.0 * s, y, Align::Left, WHITE, &name);
+        }
     }
 
     fn tile(&self, t: &Tile, cv: &mut Canvas, k: &mut Cache, z: f32, row: &mut Vec<u16>) {
         let [x0, y0, x1, y1] = self.at;
         let u = unit(self.size.1) * z;
+        let [px0, py0, px1, py1] = self.pic;
+        let (w, h) = (px1 - px0, py1 - py0);
         let below = t.look.name == "dessous";
-        let bottom = if below { y1 - u.round() as i32 } else { y1 };
-        let (w, h) = (x1 - x0, bottom - y0);
+        cv.fill(x0, y0, x1 - x0, y1 - y0, CARD);
         // L'image, et du noir autour d'elle.
-        let place = t.pics.first().map(|(p, _)| picture_rect(self.at, bottom, p, t.look.fill).0);
-        let r = place.map_or([x0, y0, x0, y0], |r| [r.x as i32, r.y as i32, (r.x + r.w) as i32, (r.y + r.h) as i32]);
+        let place = t.pics.first().map(|(p, _)| picture_rect(self.pic, p, t.look.fill).0);
+        let ground = if t.pics.is_empty() { NOTHING } else { BLACK };
+        let r =
+            place.map_or([px0, py0, px0, py0], |r| [r.x as i32, r.y as i32, (r.x + r.w) as i32, (r.y + r.h) as i32]);
         for (x, y, ex, ey) in
-            [(x0, y0, x1, r[1]), (x0, r[3], x1, bottom), (x0, r[1], r[0], r[3]), (r[2], r[1], x1, r[3])]
+            [(px0, py0, px1, r[1]), (px0, r[3], px1, py1), (px0, r[1], r[0], r[3]), (r[2], r[1], px1, r[3])]
         {
-            cv.fill(x, y, ex - x, ey - y, BLACK);
+            cv.fill(x, y, ex - x, ey - y, ground);
         }
         for ((p, _), plan) in t.pics.iter().zip(&t.plans) {
             if let Some(plan) = plan {
@@ -251,7 +356,11 @@ impl Cell {
                 plan.draw(p, cv.px, stride, band, row);
             }
         }
-        let pic = place.map_or([x0, y0, w, h], |r| [r.x as i32, r.y as i32, r.w as i32, r.h as i32]);
+        if t.pics.is_empty() && matches!(t.trouble, Some((Trouble::Lost, _))) {
+            let size = self.size.1 * 0.2 * z;
+            cv.icon(k, Icon::Alert, (px0 + px1) as f32 / 2.0 - size / 2.0, (py0 + py1) as f32 / 2.0, size, QUIET);
+        }
+        let pic = place.map_or([px0, py0, w, h], |r| [r.x as i32, r.y as i32, r.w as i32, r.h as i32]);
         if t.look.safe {
             let [px, py, pw, ph] = pic.map(|v| v as f32);
             let b = (2.0 * z).round() as i32;
@@ -286,95 +395,131 @@ impl Cell {
             cv.fill(cx - a, cy - b / 2, a * 2, b, WHITE);
             cv.fill(cx - b / 2, cy - a, b, a * 2, WHITE);
         }
-        let r5 = [(5.0 * z) as i32; 4];
-        let mut tag = |face: Face, px: f32, center: bool, s: &str| {
-            let tw = k.width(face, px, 0.0, s);
-            let (bw, bh) = (tw + px, px * 1.6);
-            let x = if center { x0 as f32 + (w as f32 - bw) / 2.0 } else { x0 as f32 + px * 0.6 };
-            let y = y0 as f32 + px * 0.6;
-            cv.round(x as i32, y as i32, bw.ceil() as i32, bh as i32, r5, SHADOW, 184);
-            cv.text(k, face, px, 0.0, x + px * 0.5, y + bh / 2.0, Align::Left, WHITE, s);
-        };
-        if t.look.fmt && !t.format.is_empty() {
-            tag(Face::Semi, u * 0.5, false, &t.format);
-        }
+        // Sous un nom en haut.
+        let up = if t.look.name == "haut" { u } else { 0.0 };
         if let Some(tc) = t.tc.as_ref().filter(|_| t.look.tc) {
-            tag(Face::Mono, u * 0.55, true, tc);
+            let px = u * 0.55;
+            let (bw, bh) = (k.width(Face::Mono, px, 0.0, tc) + px, px * 1.6);
+            let (x, y) = ((px0 + px1) as f32 / 2.0 - bw / 2.0, py0 as f32 + px * 0.6 + up);
+            cv.round(x as i32, y as i32, bw.ceil() as i32, bh as i32, [(5.0 * z) as i32; 4], SHADOW, 184);
+            cv.text(k, Face::Mono, px, 0.0, x + px * 0.5, y + bh / 2.0, Align::Left, WHITE, tc);
         }
-        if let Some((what, said)) = t.trouble.as_ref().filter(|_| t.look.alarm) {
-            let px = u * 0.68;
-            let (ink, lost) = if *what == Trouble::Lost { (LOST, true) } else { (rgb(0x1a1002), false) };
-            let icon = u * 0.8;
-            let tw = k.width(Face::Bold, px, 0.0, said) + icon + px * 0.45;
-            let (cx, cy) = (x0 as f32 + w as f32 / 2.0, y0 as f32 + h as f32 / 2.0);
-            if !lost {
-                let (bw, bh) = (tw + px * 1.6, px * 2.1);
-                let r = [(9.0 * z) as i32; 4];
-                cv.round((cx - bw / 2.0) as i32, (cy - bh / 2.0) as i32, bw as i32, bh as i32, r, rgb(0xf59b23), 255);
-            }
-            cv.icon(k, Icon::Alert, cx - tw / 2.0, cy, icon, ink);
-            cv.text(k, Face::Bold, px, 0.0, cx - tw / 2.0 + icon + px * 0.45, cy, Align::Left, ink, said);
-        }
-        if t.look.vu > 0 {
+        // Avec un nom dans l'image, les niveaux y sont aussi.
+        let alarm = t.trouble.as_ref().filter(|_| t.look.alarm);
+        let place = match t.look.name.as_str() {
+            "sans" if alarm.is_some() => "bas",
+            p => p,
+        };
+        if t.look.vu > 0 && below {
+            self.gutter(t, cv, k, z);
+        } else if t.look.vu > 0 {
             let n = t.look.vu;
             let bw = n as f32 * (self.size.0 * 0.013).max(9.0) * z;
             let pad = 4.0 * z;
-            let (top, mut end) = (y0 as f32 + h as f32 * 0.04, bottom as f32 - h as f32 * 0.04);
-            if t.look.name == "bas" {
+            let (top, mut end) = (py0 as f32 + h as f32 * 0.04 + up, py1 as f32 - h as f32 * 0.04);
+            if place == "bas" {
                 end -= u;
             }
             let full = bw + pad * 2.0;
-            let x = if t.look.left { x0 as f32 + w as f32 * 0.01 } else { x1 as f32 - w as f32 * 0.01 - full };
-            cv.round(x as i32, top as i32, full as i32, (end - top) as i32, r5, rgb(0x06080c), 168);
-            meters(cv, [x + pad, top + pad, bw, end - top - pad * 2.0], n, &t.levels, 3.0 * z);
+            let x = if t.look.left { px0 as f32 + w as f32 * 0.01 } else { px1 as f32 - w as f32 * 0.01 - full };
+            cv.round(x as i32, top as i32, full as i32, (end - top) as i32, [(5.0 * z) as i32; 4], SHADOW, 168);
+            meters(cv, [x + pad, top + pad, bw, end - top - pad * 2.0], n, &t.levels, 3.0 * z, z);
         }
-        if t.look.name != "sans" {
-            self.name(t, cv, k, z, bottom);
+        if place != "sans" {
+            self.name(t, place, alarm, cv, k, z);
         }
     }
 
-    fn name(&self, t: &Tile, cv: &mut Canvas, k: &mut Cache, z: f32, bottom: i32) {
-        let [x0, y0, x1, y1] = self.at;
-        let u = unit(self.size.1) * z;
-        let px = u * 0.62;
-        let lamp = t.look.tally == "voyant";
-        let side = if lamp { px * 1.5 } else { 0.0 };
-        let w = (x1 - x0) as f32;
-        let name = k.clip(Face::Bold, px, px * 0.03, &t.name, w - px - side * 2.0);
-        let tw = k.width(Face::Bold, px, px * 0.03, &name);
-        let ground = t.tally.filter(|_| t.look.tally == "bandeau").map(color);
-        let (cx, h) = (x0 as f32 + w / 2.0, u.round() as i32);
-        let cy = match t.look.name.as_str() {
-            "dessous" => {
-                cv.fill(x0, bottom, x1 - x0, y1 - bottom, ground.unwrap_or(BAND));
-                (bottom + y1) as f32 / 2.0
-            }
-            place => {
-                let bw = (tw + side * 2.0 + px * 2.0).max(w * 0.34).min(w);
-                let r = (8.0 * z) as i32;
-                let up = place == "haut";
-                let y = if up { y0 } else { y1 - h };
-                let round = if up { [0, 0, r, r] } else { [r, r, 0, 0] };
-                cv.round(
-                    (cx - bw / 2.0) as i32,
-                    y,
-                    bw as i32,
-                    h,
-                    round,
-                    ground.unwrap_or(SHADOW),
-                    if ground.is_some() { 255 } else { 199 },
-                );
-                y as f32 + h as f32 / 2.0
-            }
+    /// Les niveaux à côté de l'image, et leur échelle (dB) quand il y a la place.
+    fn gutter(&self, t: &Tile, cv: &mut Canvas, k: &mut Cache, z: f32) {
+        let ([x0, _, x1, _], [px0, py0, px1, py1]) = (self.at, self.pic);
+        let (l, r) = if t.look.left { (x0, px0) } else { (px1, x1) };
+        let (l, w, big) = (l as f32, (r - l) as f32, self.size.1 > 330.0);
+        let (part, gap) = match (t.look.vu, big) {
+            (2, true) => (0.34, 4.0),
+            (2, false) => (0.46, 4.0),
+            (4, true) => (0.5, 3.0),
+            (4, false) => (0.7, 3.0),
+            (_, true) => (0.62, 2.0),
+            _ => (0.86, 2.0),
         };
-        cv.text(k, Face::Bold, px, px * 0.03, cx, cy, Align::Center, NAME, &name);
-        if lamp {
-            let s = px * 0.8;
-            let c = t.tally.map_or(rgb(0x2c313f), color);
-            for x in [cx - tw / 2.0 - px * 0.7 - s, cx + tw / 2.0 + px * 0.7] {
-                cv.round(x as i32, (cy - s / 2.0) as i32, s as i32, s as i32, [(3.0 * z) as i32; 4], c, 255);
+        let bars = w * part;
+        let mark = if big { 5.0 * z + k.width(Face::Semi, 15.0 * z, 0.0, "50") } else { 0.0 };
+        let x = l + (w - bars - mark) / 2.0;
+        let (top, h) = (py0 as f32 + 10.0 * z, (py1 - py0) as f32 - 20.0 * z);
+        meters(cv, [x, top, bars, h], t.look.vu, &t.levels, gap * z, z);
+        if big {
+            for i in 0..=5 {
+                let y = top + h * i as f32 / 5.0;
+                let said = (i * 10).to_string();
+                cv.text(k, Face::Semi, 15.0 * z, 0.0, x + bars + 5.0 * z, y, Align::Left, MARK, &said);
             }
         }
+    }
+
+    /// Le bandeau : le nom, puis la sonie et le format ; en alarme, ce qui ne va pas.
+    fn name(&self, t: &Tile, place: &str, alarm: Option<&(Trouble, String)>, cv: &mut Canvas, k: &mut Cache, z: f32) {
+        let [x0, y0, x1, y1] = self.at;
+        let u = unit(self.size.1) * z;
+        let px = u * 0.6;
+        let tally = t.tally.filter(|_| t.look.tally == "bandeau").map(color);
+        let ground = alarm.map(|(w, _)| if *w == Trouble::Frozen { AMBER } else { RED }).or(tally);
+        let (y, h) = match place {
+            "haut" => (y0, u.round() as i32),
+            "bas" => (y1 - u.round() as i32, u.round() as i32),
+            _ => (self.pic[3], y1 - self.pic[3]),
+        };
+        let ink = ground.unwrap_or(FOOT);
+        cv.shade(x0, y, x1 - x0, h, ink, if place == "dessous" || ground.is_some() { 255 } else { 199 });
+        let cy = y as f32 + h as f32 / 2.0;
+        let (mut l, mut r) = (x0 as f32 + px * 0.8, x1 as f32 - px * 0.8);
+        // À droite.
+        let mut end = |cv: &mut Canvas, k: &mut Cache, f: Face, px: f32, gap: f32, c: Color, s: &str| {
+            let w = k.width(f, px, 0.0, s);
+            // Le nom d'abord : ce qui lui prendrait plus de la moitié ne s'affiche pas.
+            if !s.is_empty() && r - w > l + (x1 - x0) as f32 * 0.3 {
+                cv.text(k, f, px, 0.0, r - w, cy, Align::Left, c, s);
+                r -= w + gap;
+            }
+        };
+        if let Some((what, since)) = alarm {
+            let px = px * 0.92;
+            end(cv, k, Face::Bold, px, px * 0.6, WHITE, since);
+            end(cv, k, Face::Bold, px, px * 0.6, WHITE, said(*what));
+        } else {
+            let (px, c) = (px * 0.8, if ground.is_some() { NAME } else { INFO });
+            if t.look.fmt {
+                end(cv, k, Face::Semi, px, px, c, &t.format);
+            }
+            if let Some(v) = &t.lufs {
+                end(cv, k, Face::Semi, px, px, c, &format!("{v} LUFS"));
+            }
+        }
+        if let (Some(tally), "voyant") = (t.tally, t.look.tally.as_str()) {
+            let d = px * 0.3;
+            cv.stroke(k, [l + d, cy, l + d, cy], d, if tally == Tally::Pgm { ON_AIR } else { READY });
+            l += px * 1.1;
+        }
+        let name = k.clip(Face::Bold, px, 0.0, &t.name, r - l);
+        cv.text(k, Face::Bold, px, 0.0, l, cy, Align::Left, NAME, &name);
+    }
+}
+
+/// Combien d'éléments suivants tiennent dans un conducteur de cette taille, et à quelle échelle.
+fn lines(w: f32, h: f32) -> (usize, f32) {
+    let at = |rows: usize| (w / 960.0).min(h / (120.0 + 50.0 * rows as f32));
+    let rows = (1..=8).rev().find(|r| at(*r) >= 0.95 * (w / 960.0).min(1.0)).unwrap_or(1);
+    (rows, at(rows))
+}
+
+/// La part jouée.
+fn bar(cv: &mut Canvas, at: [f32; 4], part: f32) {
+    let [x, y, w, h] = at.map(|v| v.round() as i32);
+    let r = [h / 2; 4];
+    cv.round(x, y, w, h, r, TO_PLAY, 255);
+    let done = (w as f32 * part.clamp(0.0, 1.0)) as i32;
+    if done >= h {
+        cv.round(x, y, done, h, r, PLAYED, 255);
     }
 }
 
@@ -386,44 +531,50 @@ fn color(t: Tally) -> Color {
 }
 
 /// La place exacte de l'image dans son élément, et ce qui en est pris.
-fn picture_rect([x0, y0, x1, _]: [i32; 4], bottom: i32, p: &Pic, fill: bool) -> (Rect, [f64; 4]) {
+fn picture_rect([x0, y0, x1, y1]: [i32; 4], p: &Pic, fill: bool) -> (Rect, [f64; 4]) {
     let at = Rect {
         x: x0.max(0) as usize,
         y: y0.max(0) as usize,
         w: (x1 - x0).max(0) as usize,
-        h: (bottom - y0).max(0) as usize,
+        h: (y1 - y0).max(0) as usize,
     };
     fit(at, p.w, p.h, if fill { Fit::Fill } else { Fit::Whole })
 }
 
 /// Un élément qui sort de l'écran par la gauche ou le haut n'a pas d'image : l'éditeur l'empêche.
 pub fn plan(tile: &mut Tile, i: &Item, k: f32) {
-    let at = frame_at(i, k);
-    let bottom = if tile.look.name == "dessous" { at[3] - (unit(i.h as f32) * k).round() as i32 } else { at[3] };
+    let at = picture_box(i, &tile.look, k);
     tile.plans.resize(tile.pics.len(), None);
     for ((p, scan), plan) in tile.pics.iter().zip(&mut tile.plans) {
         if at[0] < 0 || at[1] < 0 {
             *plan = None;
             continue;
         }
-        let (r, crop) = picture_rect(at, bottom, p, tile.look.fill);
+        let (r, crop) = picture_rect(at, p, tile.look.fill);
         Plan::keep(plan, r, crop, p, *scan);
     }
 }
 
 /// Des niveaux côte à côte : vert, orange, rouge ; ce qui n'est pas atteint, presque noir.
-fn meters(cv: &mut Canvas, [x, y, w, h]: [f32; 4], n: usize, v: &[f32], gap: f32) {
+fn meters(cv: &mut Canvas, [x, y, w, h]: [f32; 4], n: usize, v: &[f32], gap: f32, z: f32) {
     const LIT: [Color; 3] = [rgb(0x1fbf5b), rgb(0xffb020), rgb(0xff4458)];
     const OFF: [Color; 3] = [rgb(0x0c1e18), rgb(0x231c12), rgb(0x231218)];
     let bw = (w - gap * (n as f32 - 1.0)) / n as f32;
+    let ends = (2.0 * z).round() as i32;
     let row = |a: f32| (y + h * (1.0 - a)).round() as i32;
     for c in 0..n {
         let (l, r) = ((x + c as f32 * (bw + gap)).round() as i32, (x + c as f32 * (bw + gap) + bw).round() as i32);
         let level = v.get(c).copied().unwrap_or(0.0);
         for (i, (from, to)) in [(0.0, 0.6), (0.6, 0.82), (0.82, 1.0)].into_iter().enumerate() {
             let lit = level.clamp(from, to);
-            cv.fill(l, row(lit), r - l, row(from) - row(lit), LIT[i]);
-            cv.fill(l, row(to), r - l, row(lit) - row(to), OFF[i]);
+            // Les deux bouts sont ronds.
+            let round = |low: i32, high: i32| {
+                let (t, b) = (if high == row(1.0) { ends } else { 0 }, if low == row(0.0) { ends } else { 0 });
+                [t, t, b, b]
+            };
+            let (low, mid, high) = (row(from), row(lit), row(to));
+            cv.round(l, mid, r - l, low - mid, round(low, mid), LIT[i], 255);
+            cv.round(l, high, r - l, mid - high, round(mid, high), OFF[i], 255);
         }
     }
 }
@@ -485,6 +636,7 @@ mod tests {
             format: "1080i50".into(),
             levels: vec![0.7, 0.5],
             trouble: None,
+            lufs: Some("−23,1".into()),
             tc: None,
             pics: vec![(grey, ALL)],
             plans: vec![],
@@ -496,15 +648,30 @@ mod tests {
         let mut row = Vec::new();
         cell.draw(&mut Canvas::new(&mut b, 1920, 0..1080), &mut Cache::default(), 1.0, &mut row);
         assert_eq!(y_at(&b, 1920, 300, 200), 150, "the picture");
-        assert_eq!(y_at(&b, 1920, 110, 355), PGM.0, "the band is red on air");
-        assert_eq!(y_at(&b, 1920, 90, 200), 0, "nothing outside");
-        assert_eq!(y_at(&b, 1920, 300, 371), 0);
-        assert_eq!(y_at(&b, 1920, 300, 100), LINE.0, "the line around");
+        assert_eq!(y_at(&b, 1920, 300, 340), FOOT.0, "the band under it");
+        assert_eq!(y_at(&b, 1920, 520, 200), CARD.0, "beside the picture, the levels");
+        assert_eq!((y_at(&b, 1920, 103, 200), y_at(&b, 1920, 300, 366)), (0, 0), "nothing around the card");
+        assert!(y_at(&b, 1920, 106, 106) < 20 && y_at(&b, 1920, 120, 106) == 150, "its corners are round");
         // Coupée en bandes, la même image.
         let (up, down) = parts.split_at_mut(1920 * 2 * 217);
         cell.draw(&mut Canvas::new(up, 1920, 0..217), &mut Cache::default(), 1.0, &mut row);
         cell.draw(&mut Canvas::new(down, 1920, 217..1080), &mut Cache::default(), 1.0, &mut row);
         assert!(b == parts);
+    }
+
+    #[test]
+    fn a_card_keeps_its_picture_at_16_9() {
+        let at = |x, y, w, h, o: Opt| {
+            let i = Item { k: "src".into(), x, y, w, h, ..Item::default() };
+            picture_box(&i, &o.over(&Opt::default()), 1.0)
+        };
+        assert_eq!(at(0, 0, 1280, 720, Opt::default()), [6, 6, 1186, 670]);
+        assert_eq!(at(0, 720, 480, 270, Opt::default()), [6, 726, 416, 957]);
+        // Sans niveaux ni bandeau, toute la carte ; tout l'écran : sans marge.
+        let bare = Opt { name: Some("sans".into()), vu: Some("0".into()), ..Opt::default() };
+        assert_eq!(at(0, 0, 640, 360, bare.clone()), [6, 6, 634, 354]);
+        assert_eq!(at(0, 0, 1920, 1080, bare), [0, 0, 1920, 1080]);
+        assert_eq!((lines(960.0, 270.0), lines(960.0, 180.0).0), ((3, 1.0), 1));
     }
 
     #[test]
@@ -516,22 +683,27 @@ mod tests {
                 What::Dial(20, 45, 12),
                 What::Chrono { label: "FIN DU JT".into(), text: "−12:34".into() },
                 What::Air {
-                    name: "AIR A".into(),
                     title: "Reportage neige".into(),
-                    next: "Itw maire".into(),
-                    left: "00:48".into(),
+                    left: "−0:48".into(),
                     part: 0.6,
+                    on: true,
+                    after: vec![["20:38".into(), "Itw maire".into(), "3:00".into()]; 9],
                 },
                 What::Text("Régie A".into()),
                 What::Logo(None),
                 What::Levels { v: vec![0.7; 8], lufs: "−23,1".into() },
-                What::Alarms(vec![("HF 2".into(), "Signal"); 6]),
+                What::Alarms(vec![("HF 2".into(), Trouble::Lost, "1:07".into(), false); 6]),
             ]
         };
         let mut k = Cache::default();
-        for (x, y, w, h) in
-            [(0, 0, 480, 150), (-40, -30, 90, 70), (1800, 1000, 500, 400), (10, 10, 1, 1), (3, 3, 1900, 40)]
-        {
+        for (x, y, w, h) in [
+            (0, 0, 480, 150),
+            (-40, -30, 90, 70),
+            (1800, 1000, 500, 400),
+            (10, 10, 1, 1),
+            (3, 3, 1900, 40),
+            (0, 0, 1920, 1080),
+        ] {
             for what in all() {
                 let i = Item { x, y, w, h, ..Item::default() };
                 let mut b = vec![0u8; 1920 * 1080 * 2];

@@ -137,8 +137,9 @@ export function Editor({ draft, set, head, link }: { draft: Draft; set: (d: Draf
         {!one && !sel.length && <div className="ed"><span>Nom</span><input className="inp" maxLength={60} value={name} onChange={(e) => set({ ...draft, name: e.target.value })} /><span>Format</span><Dropdown value={format} options={OUTPUTS} onChange={reformat} /></div>}
         {isSrc && <><header>Habillage</header><div className="ed">
           <span>Nom</span><Seg v={o.name} o={[['dessous', 'Dessous'], ['bas', 'Bas'], ['haut', 'Haut'], ['sans', 'Sans']]} on={(v) => setO({ name: v })} />
-          <span>Tally</span><Seg v={o.tally} o={[['bandeau', 'Bandeau'], ['voyant', 'Voyant'], ['cadre', 'Cadre']]} on={(v) => setO({ tally: v })} />
+          <span>Tally</span><Seg v={o.tally} o={[['voyant', 'Voyant'], ['bandeau', 'Bandeau'], ['cadre', 'Cadre']]} on={(v) => setO({ tally: v })} />
           <span>Niveaux</span><Seg v={o.vu} o={[['0', 'Sans'], ['2', '2'], ['4', '4'], ['8', '8']]} on={(v) => setO({ vu: v })} />
+          <span>Loudness</span><Seg v={o.lufs} o={[['non', 'Sans'], ['antenne', 'Antenne'], ['oui', 'Avec']]} on={(v) => setO({ lufs: v })} />
           <span>Image</span><Seg v={o.crop} o={[['entiere', 'Entière'], ['remplir', 'Remplir']]} on={(v) => setO({ crop: v })} />
         </div><div className="sws">{([['fmt', 'Format'], ['tc', 'Timecode'], ['safe', 'Zones de sécurité'], ['cross', 'Croix centrale'], ['alarm', 'Alarmes']] as const).map(([k, l]) => <Switch key={k} label={l} checked={o[k]} onChange={(v) => setO({ [k]: v })} />)}</div></>}
       </aside>

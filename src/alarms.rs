@@ -1,5 +1,9 @@
 //! Ce qui ne va pas dans les sources montrées, et ce qui n'allait pas : les cinquante derniers.
-use std::{collections::VecDeque, sync::RwLock, time::Duration};
+use std::{
+    collections::{HashSet, VecDeque},
+    sync::RwLock,
+    time::Duration,
+};
 
 use serde::Serialize;
 
@@ -15,16 +19,30 @@ pub struct Alarm {
     /// De quand à quand (ms ; 0 : toujours là).
     pub from: i64,
     pub to: i64,
+    /// Quelqu'un l'a vue : elle ne sonne plus.
+    pub ack: bool,
+}
+
+/// Ce qui ne va pas, comme on le dit à l'écran.
+pub fn said(t: Trouble) -> &'static str {
+    match t {
+        Trouble::Lost => "Pas de signal",
+        Trouble::Frozen => "Image figée",
+        Trouble::Silent => "Silence",
+    }
+}
+
+fn word(t: Trouble) -> &'static str {
+    match t {
+        Trouble::Lost => "lost",
+        Trouble::Frozen => "frozen",
+        Trouble::Silent => "silent",
+    }
 }
 
 impl Alarm {
-    /// À l'écran, dans la liste des alarmes.
-    pub fn short(&self) -> &'static str {
-        match self.what {
-            "lost" => "Signal",
-            "frozen" => "Figée",
-            _ => "Silence",
-        }
+    pub fn trouble(&self) -> Trouble {
+        [Trouble::Lost, Trouble::Frozen].into_iter().find(|t| word(*t) == self.what).unwrap_or(Trouble::Silent)
     }
 }
 
@@ -46,11 +64,6 @@ impl Alarms {
 
     /// Ce qui ne va pas maintenant : (entrée, nom, quoi, depuis quand).
     pub fn note(&self, l: &[(String, String, Trouble, i64)]) {
-        let word = |t: Trouble| match t {
-            Trouble::Lost => "lost",
-            Trouble::Frozen => "frozen",
-            Trouble::Silent => "silent",
-        };
         let mut old = self.list.write().unwrap();
         for a in old.iter_mut().filter(|a| a.to == 0) {
             if !l.iter().any(|(s, _, t, _)| *s == a.s && word(*t) == a.what) {
@@ -59,10 +72,23 @@ impl Alarms {
         }
         for (s, name, t, from) in l {
             if !old.iter().any(|a| a.to == 0 && a.s == *s && a.what == word(*t)) {
-                old.push_front(Alarm { s: s.clone(), name: name.clone(), what: word(*t), from: *from, to: 0 });
+                old.push_front(Alarm {
+                    s: s.clone(),
+                    name: name.clone(),
+                    what: word(*t),
+                    from: *from,
+                    to: 0,
+                    ack: false,
+                });
             }
         }
         old.truncate(50);
+    }
+
+    /// Acquitte celle-ci ; faux si elle n'est plus là.
+    pub fn ack(&self, s: &str, what: &str) -> bool {
+        let mut l = self.list.write().unwrap();
+        l.iter_mut().find(|a| a.to == 0 && a.s == s && a.what == what).map(|a| a.ack = true).is_some()
     }
 }
 
@@ -70,7 +96,15 @@ pub fn watch(app: &App) {
     loop {
         std::thread::sleep(Duration::from_millis(500));
         let mut l = vec![];
-        for f in app.feeds.all() {
+        // Celles des sources à l'écran, là où leurs alarmes sont demandées.
+        let c = app.config();
+        let watched: HashSet<&str> = c
+            .screens
+            .iter()
+            .flat_map(|s| s.layout.items.iter().filter(|i| i.k == "src" && i.o.over(&s.layout.base).alarm))
+            .filter_map(|i| i.s.as_deref())
+            .collect();
+        for f in app.feeds.all().into_iter().filter(|f| watched.contains(f.id.as_str())) {
             for (t, since) in f.troubles() {
                 l.push((f.id.clone(), f.source.read().unwrap().name.clone(), t, since));
             }
@@ -90,8 +124,11 @@ mod tests {
         a.note(&[one(Trouble::Lost)]);
         a.note(&[one(Trouble::Lost)]);
         assert_eq!((a.now().len(), a.all().len()), (1, 1));
+        assert!(!a.ack("s1", "silent") && a.ack("s1", "lost") && a.now()[0].ack);
+        a.note(&[one(Trouble::Lost)]);
+        assert!(a.now()[0].ack, "still seen");
         a.note(&[one(Trouble::Silent)]);
-        assert_eq!((a.now()[0].what, a.all().len()), ("silent", 2));
+        assert_eq!((a.now()[0].what, a.now()[0].ack, a.all().len()), ("silent", false, 2));
         a.note(&[]);
         assert!(a.now().is_empty() && a.all().iter().all(|a| a.to > 0));
         for _ in 0..80 {

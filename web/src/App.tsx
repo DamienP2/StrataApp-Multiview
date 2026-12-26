@@ -1,13 +1,13 @@
 // La page : les écrans tels qu'ils sortent, et leur éditeur.
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowUpRight, Headphones, LayoutGrid, Maximize, Plus, RotateCcw, Settings, SquarePen, TriangleAlert, Volume2 } from 'lucide-react';
+import { ArrowUpRight, Bell, BellOff, Check, Headphones, LayoutGrid, Maximize, Plus, RotateCcw, Settings, SquarePen, TriangleAlert, Volume2 } from 'lucide-react';
 import { confirmDialog, Dropdown, openContextMenu, promptDialog, setTheme, StatusPill, TopBar, UserMenu, type ThemePref } from '@strata/ui';
 import { api, call, report } from './api';
 import { Editor, ELS, type Draft } from './Editor';
-import { connect, listen, useLive, type Alarm } from './live';
+import { bell, connect, listen, useBell, useLive, type Alarm } from './live';
 import { Mini } from './mini';
-import { sizeOf, type Memory, type Screen } from './model';
-import { Fit, Output, Picture } from './mosaic';
+import { look, sizeOf, type Memory, type Screen } from './model';
+import { Fit, gap, loud, Output, Picture, SAID, unit } from './mosaic';
 import { New } from './New';
 import { hms, setZone, span } from './util';
 
@@ -20,8 +20,6 @@ interface Me {
 }
 
 const Clock = () => <span className="clk">{useLive((s) => hms(s.now))}</span>;
-export const PILL = { pgm: 'Antenne', pvw: 'Préparation' } as const;
-const SAID = { lost: 'Pas de signal', frozen: 'Image figée', silent: 'Silence' } as const;
 const remember = (k: string, v?: string) => {
   try {
     if (v !== undefined) localStorage.setItem(`mv.${k}`, v);
@@ -31,24 +29,33 @@ const remember = (k: string, v?: string) => {
   }
 };
 
-function AlarmLine({ a }: { a: Alarm }) {
+function AlarmLine({ a, me }: { a: Alarm; me: Me }) {
   const now = useLive((s) => (a.to ? 0 : s.now));
-  const long = a.what === 'lost' && !a.to ? '' : ` ${span((a.to || now) - a.from)}`;
   return (
-    <div className={a.to ? 'off' : ''}>
-      <TriangleAlert size={14} className={a.to ? '' : a.what === 'lost' ? 'ko' : 'wa'} />
-      <b title={a.name}>{a.name}</b><span>{SAID[a.what]}{long}</span><time>{hms(a.from).slice(0, 5)}</time>
+    <div className={a.to || a.ack ? 'off' : ''}>
+      <TriangleAlert size={15} className={a.to ? '' : a.what === 'frozen' ? 'wa' : 'ko'} />
+      <span><b title={a.name}>{a.name}</b><small>{SAID[a.what]} {span((a.to || now) - a.from)}</small></span><time>{hms(a.from).slice(0, 5)}</time>
+      {!a.to && !a.ack && me.recall && <button type="button" className="tb" title="Acquitter" aria-label="Acquitter" onClick={() => void call('POST', '/api/alarms/ack', { s: a.s, what: a.what })}><Check size={15} /></button>}
     </div>
   );
 }
 
-function Alarms() {
+function Alarms({ me }: { me: Me }) {
   const l = useLive((s) => s.alarms);
-  return <><header>Alarmes</header><div className="als">{l.map((a) => <AlarmLine key={`${a.s}${a.what}${a.from}`} a={a} />)}</div></>;
+  const rings = useBell((b) => b.wanted && b.able);
+  const said = rings ? 'Couper le son' : 'Remettre le son';
+  return (
+    <>
+      <header>Alarmes<button type="button" className="tb" title={said} aria-label={said} onClick={() => bell(!rings)}>{rings ? <Bell size={15} /> : <BellOff size={15} />}</button></header>
+      <div className="als">{l.map((a) => <AlarmLine key={`${a.s}${a.what}${a.from}`} a={a} me={me} />)}</div>
+    </>
+  );
 }
 
-function Format({ id }: { id: string }) {
-  return <b>{useLive((s) => s.src[id]?.f) || '—'}</b>;
+function Measures({ id }: { id: string }) {
+  const f = useLive((s) => s.src[id]?.f);
+  const lufs = useLive((s) => s.src[id]?.lufs);
+  return <><span>Format</span><b>{f || '—'}</b>{lufs != null && <><span>Loudness</span><b>{loud(lufs)} LUFS</b></>}</>;
 }
 
 function Side({ screen, on, me, grow }: { screen: Screen; on: string; me: Me; grow: (id: string) => void }) {
@@ -62,10 +69,10 @@ function Side({ screen, on, me, grow }: { screen: Screen; on: string; me: Me; gr
       {i && (i.k === 'src' || s) ? (
         <>
           <div className="mon">{s?.video && <Picture id={s.id} />}</div>
-          <h3>{s ? i.o.label || s.name : 'Libre'}{tally && <em className={`pill ${tally}`}>{PILL[tally]}</em>}</h3>
+          <h3>{tally && <i className={`pt ${tally}`} />}{s ? i.o.label || s.name : 'Libre'}</h3>
           <div className="ed">
             {i.k === 'src' && <><span>Source</span><Dropdown value={i.s ?? ''} placeholder="Libre" disabled={!me.recall} options={sources.map((x) => ({ value: x.id, label: x.name, detail: x.kind }))} onChange={(v) => void call('PUT', `/api/screens/${screen.id}/items/${i.id}/source`, { source: v })} /></>}
-            {s && <><span>Format</span><Format id={s.id} /></>}
+            {s && <Measures id={s.id} />}
           </div>
           {s && (
             <div className="two-b">
@@ -82,7 +89,7 @@ function Side({ screen, on, me, grow }: { screen: Screen; on: string; me: Me; gr
           </>
         )
       )}
-      <Alarms />
+      <Alarms me={me} />
     </aside>
   );
 }
@@ -114,8 +121,8 @@ function Direct({ screen, me, head, grow }: { screen: Screen; me: Me; head: Reac
             <>
               <Output id={screen.id} />
               {items.map((i) => (
-                <button key={i.id} type="button" className={`pick${picked === i.id ? ' on' : ''}`} aria-label={ELS.find((e) => e[0] === i.k)?.[1] ?? 'Source'} style={{ left: i.x * k, top: i.y * k, width: i.w * k, height: i.h * k }} onClick={() => setOn(i.id)} onDoubleClick={() => i.k === 'src' && i.s && grow(i.s)}>
-                  {i.k === 'src' && i.s && solo === i.s && <span className="ear"><Volume2 size={14} /></span>}
+                <button key={i.id} type="button" className={`pick${picked === i.id ? ' on' : ''}`} aria-label={ELS.find((e) => e[0] === i.k)?.[1] ?? 'Source'} style={{ left: i.x * k, top: i.y * k, width: i.w * k, height: i.h * k, '--k': k } as React.CSSProperties} onClick={() => setOn(i.id)} onDoubleClick={() => i.k === 'src' && i.s && grow(i.s)}>
+                  {i.k === 'src' && i.s && solo === i.s && <span className="ear" style={{ left: (gap(i) + 10) * k, bottom: (gap(i) + 10 + (look(i, screen.layout.base).name === 'dessous' ? unit(i.h) : 0)) * k }}><Volume2 size={14} /></span>}
                 </button>
               ))}
             </>

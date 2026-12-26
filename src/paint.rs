@@ -227,18 +227,6 @@ impl<'a> Canvas<'a> {
         let top = r[0].max(r[1]).min(h);
         let bottom = r[2].max(r[3]).min(h - top);
         self.shade(x, y + top, w, h - top - bottom, c, a);
-        let corner = |r: i32, dy: i32| -> Vec<u8> {
-            // La couverture des `r` premiers points d'une ligne à `dy` du bord.
-            (0..r)
-                .map(|i| {
-                    let (dx, dy) = (r as f32 - i as f32 - 0.5, r as f32 - dy as f32 - 0.5);
-                    if dy <= 0.0 {
-                        return 255;
-                    }
-                    ((r as f32 + 0.5 - dx.hypot(dy)).clamp(0.0, 1.0) * 255.0) as u8
-                })
-                .collect()
-        };
         let rows = (0..top).map(|i| (y + i, i, r[0], r[1])).chain((0..bottom).map(|i| (y + h - 1 - i, i, r[3], r[2])));
         for (y, i, l, rr) in rows {
             if !self.lines(y, 1).contains(&y) {
@@ -251,6 +239,49 @@ impl<'a> Canvas<'a> {
             }
             for (k, v) in rc.iter().enumerate() {
                 self.shade(x + w - 1 - k as i32, y, 1, 1, c, mul(*v, a));
+            }
+        }
+    }
+
+    /// Ce qui est sous les quatre coins d'un rectangle, avant d'y dessiner : [`Canvas::rounded`] l'y
+    /// remet. Ses bords verticaux et `r` sont pairs.
+    pub fn corners(&mut self, at: [i32; 4], r: i32) -> Corners {
+        let [x0, y0, x1, y1] = at;
+        let fits = r > 0 && x0 >= 0 && x1 <= self.w as i32 && x1 - x0 >= 2 * r && y1 - y0 >= 2 * r;
+        let mut c = Corners { at, r: if fits { r } else { 0 }, px: vec![] };
+        for (y, _) in c.rows() {
+            if self.lines(y, 1).contains(&y) {
+                for x in [x0, x1 - r] {
+                    let o = x as usize * 2;
+                    let line = &self.row(y)[o..o + r as usize * 2];
+                    c.px.extend_from_slice(line);
+                }
+            }
+        }
+        c
+    }
+
+    /// Arrondit ce qui vient d'être dessiné : ce qui était sous ses coins revient.
+    pub fn rounded(&mut self, c: &Corners) {
+        let ([x0, _, x1, _], r) = (c.at, c.r);
+        let mut under = c.px.chunks(r.max(1) as usize * 2);
+        for (y, dy) in c.rows() {
+            if !self.lines(y, 1).contains(&y) {
+                continue;
+            }
+            let mut cover = corner(r, dy);
+            for x in [x0, x1 - r] {
+                let Some(under) = under.next() else { return };
+                let o = x as usize * 2;
+                let row = &mut self.row(y)[o..o + r as usize * 2];
+                for ((p, u), a) in
+                    row.as_chunks_mut::<4>().0.iter_mut().zip(under.as_chunks::<4>().0).zip(cover.as_chunks::<2>().0)
+                {
+                    let a = [a[0] as u32 + (a[0] > 127) as u32, a[1] as u32 + (a[1] > 127) as u32];
+                    let both = (a[0] + a[1]) / 2;
+                    *p = [mix(u[0], p[0], both), mix(u[1], p[1], a[0]), mix(u[2], p[2], both), mix(u[3], p[3], a[1])];
+                }
+                cover.reverse();
             }
         }
     }
@@ -311,6 +342,34 @@ impl<'a> Canvas<'a> {
         }
         w
     }
+}
+
+/// Les coins d'un rectangle, tels qu'ils étaient.
+pub struct Corners {
+    at: [i32; 4],
+    r: i32,
+    px: Vec<u8>,
+}
+
+impl Corners {
+    /// Les lignes des coins, et leur distance au bord.
+    fn rows(&self) -> impl Iterator<Item = (i32, i32)> + use<> {
+        let ([_, y0, _, y1], r) = (self.at, self.r);
+        (0..r).map(move |i| (y0 + i, i)).chain((0..r).map(move |i| (y1 - 1 - i, i)))
+    }
+}
+
+/// La couverture des `r` premiers points d'une ligne à `dy` du bord.
+fn corner(r: i32, dy: i32) -> Vec<u8> {
+    (0..r)
+        .map(|i| {
+            let (dx, dy) = (r as f32 - i as f32 - 0.5, r as f32 - dy as f32 - 0.5);
+            if dy <= 0.0 {
+                return 255;
+            }
+            ((r as f32 + 0.5 - dx.hypot(dy)).clamp(0.0, 1.0) * 255.0) as u8
+        })
+        .collect()
 }
 
 fn mul(a: u8, b: u8) -> u8 {

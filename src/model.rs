@@ -14,7 +14,7 @@ pub struct Opt {
     /// `dessous`, `bas`, `haut`, `sans`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// `bandeau`, `voyant`, `cadre`.
+    /// `voyant`, `bandeau`, `cadre`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tally: Option<String>,
     /// `0`, `2`, `4`, `8` niveaux.
@@ -25,6 +25,9 @@ pub struct Opt {
     pub side: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fmt: Option<bool>,
+    /// `antenne` (seulement à l'antenne), `oui`, `non`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lufs: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tc: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -48,6 +51,7 @@ pub struct Look {
     pub vu: usize,
     pub left: bool,
     pub fmt: bool,
+    pub lufs: String,
     pub tc: bool,
     pub safe: bool,
     pub cross: bool,
@@ -62,10 +66,11 @@ impl Opt {
         let f = |a: Option<bool>, b: Option<bool>, d: bool| a.or(b).unwrap_or(d);
         Look {
             name: s(&self.name, &base.name, "dessous"),
-            tally: s(&self.tally, &base.tally, "bandeau"),
+            tally: s(&self.tally, &base.tally, "voyant"),
             vu: s(&self.vu, &base.vu, "2").parse().unwrap_or(0),
             left: s(&self.side, &base.side, "droite") == "gauche",
-            fmt: f(self.fmt, base.fmt, false),
+            fmt: f(self.fmt, base.fmt, true),
+            lufs: s(&self.lufs, &base.lufs, "antenne"),
             tc: f(self.tc, base.tc, false),
             safe: f(self.safe, base.safe, false),
             cross: f(self.cross, base.cross, false),
@@ -79,6 +84,7 @@ impl Opt {
         one(&self.name, &["dessous", "bas", "haut", "sans"])
             && one(&self.tally, &["bandeau", "voyant", "cadre", "sans"])
             && one(&self.vu, &["0", "2", "4", "8"])
+            && one(&self.lufs, &["antenne", "oui", "non"])
             && one(&self.side, &["gauche", "droite"])
             && one(&self.crop, &["entiere", "remplir"])
             && self.label.as_ref().is_none_or(|l| l.chars().count() <= 60)

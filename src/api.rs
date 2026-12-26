@@ -32,6 +32,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/screens/{id}/memories/{mid}/recall", post(recall))
         .route("/api/images", post(image).layer(DefaultBodyLimit::max(24 << 20)))
         .route("/api/images/{id}", get(picture))
+        .route("/api/alarms/ack", post(ack))
         .route("/api/tally", get(tally))
         .route("/api/mixers", post(mixer))
         .route("/api/mixers/{id}", put(mixer_edit).delete(mixer_remove))
@@ -46,6 +47,21 @@ async fn state(State(s): State<Arc<App>>, _me: User) -> Json<Value> {
     let mut v = live::state(&s);
     v["alarms"] = json!(s.alarms.now());
     Json(v)
+}
+
+/// L'alarme vue par quelqu'un.
+#[derive(Deserialize)]
+struct Seen {
+    s: String,
+    what: String,
+}
+
+async fn ack(State(s): State<Arc<App>>, me: User, Json(b): Json<Seen>) -> ApiResult<StatusCode> {
+    allowed(me.recalls())?;
+    if !s.alarms.ack(&b.s, &b.what) {
+        return Err(bad("this alarm is over"));
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 fn named(n: &str) -> Result<String, String> {

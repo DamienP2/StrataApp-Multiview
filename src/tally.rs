@@ -126,7 +126,8 @@ impl Stream {
 pub struct Now {
     pub tally: Option<Tally>,
     pub title: String,
-    pub next: String,
+    /// Ce qui suit : le nom, dans combien de temps, la durée (ms).
+    pub after: Vec<(String, Option<i64>, Option<i64>)>,
     /// Ce qui reste de l'élément et sa durée, ce qui reste du conducteur (ms).
     pub left: Option<i64>,
     pub total: Option<i64>,
@@ -142,6 +143,16 @@ impl Now {
     fn of(v: &Value) -> Now {
         let n = |k: &str| v[k].as_i64();
         let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+        // Un Air d'avant 0.5.48 ne donne que le suivant.
+        let after = match v["after"].as_array() {
+            Some(l) => l
+                .iter()
+                .take(8)
+                .map(|x| (x["name"].as_str().unwrap_or("").to_string(), x["inMs"].as_i64(), x["ms"].as_i64()))
+                .collect(),
+            None if s("next").is_empty() => vec![],
+            None => vec![(s("next"), n("leftMs"), None)],
+        };
         Now {
             tally: match v["tally"].as_str() {
                 Some("pgm") => Some(Tally::Pgm),
@@ -149,7 +160,7 @@ impl Now {
                 _ => None,
             },
             title: s("title"),
-            next: s("next"),
+            after,
             left: n("leftMs"),
             total: n("totalMs"),
             end: n("endMs"),

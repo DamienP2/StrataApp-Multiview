@@ -8,16 +8,22 @@ NDI, IP, sorties d'Air, de Graphics…), envoyés vers les sorties du Core et vi
 - L'image qui sort, en direct. Une case choisie : sa source, son format, **Écouter**, **Agrandir**.
 - **Mémoires** : la disposition et les sources, rappelées d'un clic (clic droit : renommer,
   remplacer, supprimer).
-- **Alarmes** : pas de signal (1,5 s), image figée (10 s), silence (20 s).
+- **Alarmes** des sources à l'écran : pas de signal (1,5 s), image figée (10 s), silence (20 s). Le
+  bandeau de la source devient l'alarme ; elle sonne dans la page jusqu'à ce que quelqu'un l'acquitte
+  (la cloche coupe le son de cette page seulement).
 
 ## Modifier
 
 - Glisser une source ou un élément (horloge, compte à rebours, conducteur Air, texte, logo, niveaux,
   alarmes) ; déplacer, agrandir, aligner ; `Maj` : plusieurs ; flèches, `Suppr`, `Ctrl+Z` .
-- 17 formats tout prêts, dont trois verticaux.
-- Chaque case : nom, tally (bandeau, voyant, cadre), niveaux (2, 4 ou 8 canaux), format, timecode,
+- 20 formats tout prêts : *Régie finale*, *Bureau*, *Chaînes*, puis les autres, dont trois verticaux.
+- Chaque case : nom, tally (voyant, bandeau, cadre), niveaux (2, 4 ou 8 canaux, de −50 à 0 dBFS),
+  loudness (3 s ; d'office seulement à l'antenne), format, timecode,
   zones sûres, croix, alarmes. Rien de choisi : les réglages de toutes les cases.
 - Rien ne change à l'antenne avant **Mettre à l'écran**.
+
+- **Conducteur Air** : ce qui passe, ce qui en reste, puis les suivants avec leur heure et leur durée
+  (Air ≥ 0.5.48) ; sur une ligne quand l'élément est large et bas.
 
 ## Dans le Core
 

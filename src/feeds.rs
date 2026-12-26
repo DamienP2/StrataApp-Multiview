@@ -56,7 +56,7 @@ pub fn grain_ns(index: u64, (num, den): (u64, u64)) -> u64 {
 /// Les niveaux d'une source.
 #[derive(Clone, Default)]
 pub struct Levels {
-    /// La crête de chaque canal, de 0 à 1 (−60 à 0 dBFS), qui redescend doucement.
+    /// La crête de chaque canal, de 0 à 1 (−50 à 0 dBFS), qui redescend doucement.
     pub v: Vec<f32>,
     /// La sonie des trois dernières secondes (LUFS).
     pub lufs: Option<f32>,
@@ -441,12 +441,12 @@ fn moved(look: &mut Vec<u8>, p: &Pic) -> bool {
     changed
 }
 
-/// Une crête (0 à 1 de la pleine échelle) sur l'échelle des niveaux : −60 à 0 dBFS.
+/// Une crête (0 à 1 de la pleine échelle) sur l'échelle des niveaux : −50 à 0 dBFS.
 pub fn scale_of(peak: f32) -> f32 {
     if peak < 1e-3 {
         0.0
     } else {
-        ((20.0 * peak.log10() + 60.0) / 60.0).clamp(0.0, 1.0)
+        ((20.0 * peak.log10() + 50.0) / 50.0).clamp(0.0, 1.0)
     }
 }
 
@@ -604,7 +604,7 @@ mod tests {
     fn levels_and_formats() {
         assert_eq!(scale_of(0.0), 0.0);
         assert_eq!(scale_of(1.0), 1.0);
-        assert!((scale_of(0.1) - 0.6667).abs() < 0.001);
+        assert!((scale_of(0.1) - 0.6).abs() < 0.001);
         assert_eq!(later([23, 59, 59, 20], Duration::from_millis(400)), [0, 0, 0, 5]);
         assert_eq!(format_of(1080, true, (50, 1)), "1080i50");
         assert_eq!(format_of(720, false, (60000, 1001)), "720p59,94");

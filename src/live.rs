@@ -34,6 +34,7 @@ use crate::{
     now_ms,
     scale::{fast, fit, Fit, Pic, Plan, Rect, ALL},
     screen,
+    tally::Tally,
     user::User,
     App,
 };
@@ -394,7 +395,8 @@ fn moving(app: &App) -> Value {
         .iter()
         .filter_map(|i| {
             let n = app.tally.now(&i.source)?;
-            let v = json!({ "title": n.title, "next": n.next, "left": n.ticking(n.left), "total": n.total, "end": n.ticking(n.end) });
+            let after: Vec<_> = n.after.iter().map(|(name, due, long)| json!([name, n.ticking(*due), long])).collect();
+            let v = json!({ "title": n.title, "after": after, "on": n.tally == Some(Tally::Pgm), "left": n.ticking(n.left), "total": n.total, "end": n.ticking(n.end) });
             n.player.then(|| (i.id.clone(), v))
         })
         .collect();

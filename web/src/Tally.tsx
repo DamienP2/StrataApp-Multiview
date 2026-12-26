@@ -2,7 +2,6 @@
 import { useEffect, useState } from 'react';
 import { Plus, X } from 'lucide-react';
 import { confirmDialog, setTheme, type ThemePref } from '@strata/ui';
-import { PILL } from './App';
 import { api, call, report } from './api';
 import type { Tally as T } from './live';
 
@@ -55,6 +54,8 @@ function Number_({ m, k, own, done }: { m: Mixer; k: string; own: boolean; done:
   };
   return <input className="inp nn" inputMode="numeric" aria-label={`${m.name} n°`} placeholder={own ? 'Strata' : ''} value={v ?? said} onChange={(e) => set(e.target.value.replace(/\D/g, ''))} onBlur={() => void save()} onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} />;
 }
+
+const PILL = { pgm: 'Antenne', pvw: 'Préparation' } as const;
 
 export function Tally() {
   const [p, setP] = useState<Page | null>(null);

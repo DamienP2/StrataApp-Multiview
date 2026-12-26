@@ -10,6 +10,7 @@ export interface Alarm {
   what: 'lost' | 'frozen' | 'silent';
   from: number;
   to: number;
+  ack: boolean;
 }
 export type Tally = 'pgm' | 'pvw';
 export interface Moving {
@@ -23,7 +24,9 @@ export interface Moving {
 }
 export interface Rundown {
   title: string;
-  next: string;
+  on: boolean;
+  /** Ce qui suit : le nom, dans combien de temps, la durée. */
+  after: [string, number | null, number | null][];
   left: number | null;
   total: number | null;
   end: number | null;
@@ -107,6 +110,7 @@ export function useView(kind: View, id: string | undefined, full = false) {
 }
 
 let audio: AudioContext | null = null;
+const context = () => (audio ??= new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' }));
 let at = 0;
 
 function hear(b: Uint8Array) {
@@ -130,10 +134,48 @@ function hear(b: Uint8Array) {
 
 /** Écoute cette source, ou plus aucune. */
 export function listen(id: string | null) {
-  if (id && !audio) audio = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
-  if (id) void audio?.resume();
+  if (id) void context().resume();
   useLive.setState({ solo: id });
   ask();
+}
+
+/** Le son des alarmes, dans cette page : coupé par l'utilisateur, ou par le navigateur tant que rien n'y a été cliqué. */
+export const useBell = create<{ wanted: boolean; able: boolean }>(() => ({ wanted: localStorage.getItem('mv.bell') !== '0', able: false }));
+
+export function bell(wanted: boolean) {
+  localStorage.setItem('mv.bell', wanted ? '1' : '0');
+  useBell.setState({ wanted });
+  if (wanted) void context().resume();
+}
+
+function ring() {
+  const c = context();
+  for (const [f, d] of [[880, 0], [660, 0.16]]) {
+    const o = c.createOscillator(), g = c.createGain(), t = c.currentTime + d;
+    o.frequency.value = f;
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(0.16, t + 0.01);
+    g.gain.setValueAtTime(0.16, t + 0.11);
+    g.gain.linearRampToValueAtTime(0, t + 0.15);
+    o.connect(g).connect(c.destination);
+    o.start(t);
+    o.stop(t + 0.16);
+  }
+}
+
+/** Tant qu'une alarme n'est pas vue, elle sonne. */
+function watchAlarms() {
+  const c = context();
+  const able = () => useBell.setState({ able: c.state === 'running' });
+  c.onstatechange = able;
+  able();
+  const wake = () => void c.resume();
+  addEventListener('pointerdown', wake);
+  addEventListener('keydown', wake);
+  setInterval(() => {
+    const { connected, alarms } = useLive.getState();
+    if (connected && useBell.getState().wanted && c.state === 'running' && alarms.some((a) => !a.to && !a.ack)) ring();
+  }, 2500);
 }
 
 let started = false;
@@ -141,6 +183,7 @@ let started = false;
 export function connect() {
   if (started) return;
   started = true;
+  watchAlarms();
   const open = () => {
     const w = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/live`);
     w.binaryType = 'arraybuffer';

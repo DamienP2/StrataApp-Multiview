@@ -13,12 +13,14 @@ use std::{
 use strata_mxl::{Pacer, Video, VideoWriter};
 
 use crate::{
+    alarms::Alarm,
     compose::{self, Cell, Plans, Tile, What},
-    feeds::{grain_ns, Trouble},
+    feeds::grain_ns,
     model::{self, Config, Item, Screen},
     now_ms,
-    paint::{Cache, Canvas, Sprite, BLACK},
+    paint::{Cache, Canvas, Sprite},
     scale::{wants_full, Scan, ALL},
+    tally::Tally,
     App,
 };
 
@@ -158,7 +160,7 @@ fn compose_all(cells: &Cells, b: &mut [u8], w: usize, h: usize, k: f32, caches: 
     let one = |i: usize, part: &mut [u8], cache: &mut Cache| {
         let from = i * lines;
         let mut cv = Canvas::new(part, w, from..(from + lines).min(h));
-        cv.fill(0, 0, w as i32, h as i32, BLACK);
+        cv.fill(0, 0, w as i32, h as i32, compose::GROUND);
         let mut row = Vec::new();
         for (_, c) in cells {
             c.draw(&mut cv, cache, k, &mut row);
@@ -175,6 +177,11 @@ fn compose_all(cells: &Cells, b: &mut [u8], w: usize, h: usize, k: f32, caches: 
             one(i, part, cache);
         }
     });
+}
+
+/// « −23,1 ».
+fn lufs(v: f32) -> String {
+    format!("{v:.1}").replace('-', "−").replace('.', ",")
 }
 
 /// « 0:14 », « 1:02:34 ».
@@ -265,20 +272,16 @@ fn cells(app: &App, c: &Config, s: &Screen, k: f32, t: u64, field: u64, kept: &m
                 let place = compose::picture_at(i, &look, k);
                 let (w, h, fields) = pics.first().map_or((1920, 1080, true), |(p, _)| (p.w, p.h, p.field.is_some()));
                 f.show(wants_full(place, w, h, fields, scans[0].1));
-                let trouble = f.troubles().into_iter().find(|(w, _)| *w != Trouble::Silent).map(|(w, since)| {
-                    let said = if w == Trouble::Lost {
-                        "Pas de signal".into()
-                    } else {
-                        format!("Image figée {}", span(now_ms() - since))
-                    };
-                    (w, said)
-                });
+                let trouble = f.troubles().into_iter().next().map(|(w, since)| (w, span(now_ms() - since)));
                 // Sans trame du tout, l'image reste noire.
                 let pics = if pics.len() == scans.len() { pics } else { vec![] };
-                let levels = f.levels.read().unwrap().v.clone();
+                let levels = f.levels.read().unwrap().clone();
+                let tally = app.tally.of(&f.source.read().unwrap().key, &c.mixers);
+                let loud = look.lufs == "oui" || look.lufs == "antenne" && tally == Some(Tally::Pgm);
                 let mut tile = Tile {
                     name: i.o.label.clone().filter(|l| !l.is_empty()).unwrap_or(name),
-                    tally: app.tally.of(&f.source.read().unwrap().key, &c.mixers),
+                    tally,
+                    lufs: levels.lufs.filter(|_| loud).map(lufs),
                     format: if look.fmt { f.format.read().unwrap().clone() } else { String::new() },
                     tc: look
                         .tc
@@ -286,7 +289,7 @@ fn cells(app: &App, c: &Config, s: &Screen, k: f32, t: u64, field: u64, kept: &m
                         .flatten()
                         .map(|[h, m, s, f]| format!("{h:02}:{m:02}:{s:02}:{f:02}")),
                     look,
-                    levels,
+                    levels: levels.v,
                     trouble,
                     pics,
                     plans: kept.plans.remove(&i.id).unwrap_or_default(),
@@ -302,20 +305,27 @@ fn cells(app: &App, c: &Config, s: &Screen, k: f32, t: u64, field: u64, kept: &m
                 What::Chrono { label, text: countdown(left) }
             }
             "air" => match rundown(app, i) {
-                Some((name, n)) => {
+                Some((_, n)) => {
                     let left = n.ticking(n.left);
                     let part =
                         left.zip(n.total).filter(|(_, t)| *t > 0).map_or(0.0, |(l, t)| 1.0 - l as f32 / t as f32);
-                    let left = left.map_or("−:−−".into(), |l| span(l + 999));
-                    What::Air { name: name.to_uppercase(), title: n.title, next: n.next, left, part }
+                    let day = (clock.0 * 60 + clock.1) * 60 + clock.2;
+                    let at = |ms: i64| {
+                        let m = (day as i64 + (ms + 500) / 1000).rem_euclid(86_400) / 60;
+                        format!("{:02}:{:02}", m / 60, m % 60)
+                    };
+                    let after = n.after.iter().map(|(name, due, long)| {
+                        [n.ticking(*due).map(at).unwrap_or_default(), name.clone(), long.map(span).unwrap_or_default()]
+                    });
+                    What::Air {
+                        after: after.collect(),
+                        on: n.tally == Some(Tally::Pgm),
+                        title: if n.title.is_empty() { "—".into() } else { n.title.clone() },
+                        left: countdown(left),
+                        part,
+                    }
                 }
-                None => What::Air {
-                    name: "AIR".into(),
-                    title: "—".into(),
-                    next: "—".into(),
-                    left: "−:−−".into(),
-                    part: 0.0,
-                },
+                None => What::Air { title: "—".into(), left: countdown(None), part: 0.0, on: false, after: vec![] },
             },
             "text" => What::Text(i.text.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| s.name.clone())),
             "logo" => What::Logo(sprite(app, i, k, kept)),
@@ -324,10 +334,12 @@ fn cells(app: &App, c: &Config, s: &Screen, k: f32, t: u64, field: u64, kept: &m
                     f.show(false);
                 }
                 let l = feed.map(|f| f.levels.read().unwrap().clone()).unwrap_or_default();
-                let lufs = l.lufs.map_or("−∞".into(), |v| format!("{v:.1}").replace('-', "−").replace('.', ","));
-                What::Levels { v: l.v, lufs }
+                What::Levels { v: l.v, lufs: l.lufs.map_or("−∞".into(), lufs) }
             }
-            _ => What::Alarms(app.alarms.now().into_iter().map(|a| (a.name.clone(), a.short())).collect()),
+            _ => {
+                let one = |a: Alarm| (a.name.clone(), a.trouble(), span(now_ms() - a.from), a.ack);
+                What::Alarms(app.alarms.now().into_iter().map(one).collect())
+            }
         };
         out.push((None, Cell::new(i, k, what)));
     }

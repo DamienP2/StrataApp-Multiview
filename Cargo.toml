@@ -1,0 +1,33 @@
+[package]
+name = "strata-multiview"
+description = "Strata Multiview : compose des mosaïques des sources du Core et les envoie comme des sorties."
+version = "0.1.0"
+edition = "2021"
+license = "UNLICENSED"
+rust-version = "1.88"
+
+[dependencies]
+strata-mxl = { path = "vendor/strata-mxl" }
+uuid = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "net", "io-util"] }
+futures-util = { version = "0.3", default-features = false, features = ["alloc", "sink"] }
+rust-embed = { version = "8", features = ["mime-guess"] }
+mime_guess = "2"
+ureq = { version = "3", default-features = false, features = ["json"] }
+libc = "0.2"
+# Les textes dessinés dans l'image, les images posées dessus, les aperçus.
+fontdue = "0.9"
+png = "0.18"
+jpeg-encoder = { version = "0.7", features = ["simd"] }
+# L'heure au fuseau du serveur.
+jiff = "0.2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

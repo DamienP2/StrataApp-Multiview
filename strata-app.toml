@@ -1,0 +1,87 @@
+id = "multiview"
+name = "Strata Multiview"
+version = "0.1.0"
+icon = "layout-grid"
+port = 8109
+access = "/strata/access"
+settings = "/strata/settings"
+
+[requires]
+core = ">=0.5.213, <1"
+
+[run]
+command = "bin/strata-multiview"
+
+# Les sources des écrans, reliées dans Routage.
+[inputs]
+path = "/strata/inputs"
+multiple = true
+
+# Un canal par écran.
+[outputs]
+name = "Écrans"
+kinds = ["ndi", "sdi", "2110"]
+channels = "/strata/outputs"
+
+[api]
+http = "/api"
+
+[[api.commands]]
+id = "recall"
+group = "Écrans"
+name = "Rappeler une mémoire"
+description = "Met une mémoire à l'écran."
+http = "POST /screens/{screen}/memories/{memory}/recall"
+params = [
+  { id = "screen", name = "Écran", description = "id ou nom", example = "Régie A" },
+  { id = "memory", name = "Mémoire", description = "id ou nom", example = "Journal" },
+]
+
+[[api.commands]]
+id = "source"
+group = "Écrans"
+name = "Changer une source"
+description = "Met une source reliée dans une case."
+http = "PUT /screens/{screen}/items/{item}/source"
+body = '{"source": "{source}"}'
+params = [
+  { id = "screen", name = "Écran", description = "id ou nom", example = "Régie A" },
+  { id = "item", name = "Case", description = "id de la case", example = "i1" },
+  { id = "source", name = "Source", description = "id de la source reliée", example = "s1" },
+]
+
+[[api.commands]]
+id = "start"
+group = "Écrans"
+name = "Relancer un compte à rebours"
+description = "Repart de la durée réglée."
+http = "POST /screens/{screen}/items/{item}/start"
+params = [
+  { id = "screen", name = "Écran", description = "id ou nom", example = "Régie A" },
+  { id = "item", name = "Élément", description = "id du compte à rebours", example = "i2" },
+]
+
+[[api.commands]]
+id = "state"
+group = "État"
+name = "Lire l'état"
+description = "Écrans, mémoires, sources, alarmes."
+http = "GET /state"
+
+[[rights]]
+id = "multiview.access"
+group = "Multiview"
+name = "Accès"
+default = true
+
+[[rights]]
+id = "multiview.recall"
+group = "Multiview"
+name = "Rappeler une mémoire et changer une source"
+default = true
+
+[[rights]]
+id = "multiview.edit"
+group = "Multiview"
+name = "Composer les écrans"
+default = true

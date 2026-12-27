@@ -142,6 +142,12 @@ impl Core {
         self.post(&format!("/api/apps/{}/destinations/{}/stop", app_id(), segment(dest)), &json!({})).map(|_| ())
     }
 
+    /// Dit au Core qu'une alarme commence ou finit : il en prévient (e-mail, webhook, SNMP).
+    pub fn alert(&self, key: &str, text: &str, over: &str, active: bool) -> Result<(), String> {
+        let b = json!({ "app": app_id(), "key": key, "text": text, "over": over, "active": active });
+        self.post("/api/health/alerts/app", &b).map(|_| ())
+    }
+
     pub fn mxl_domain(&self) -> Option<String> {
         self.get("/api/sources").ok()?["mxl"].as_str().filter(|d| !d.is_empty()).map(str::to_string)
     }

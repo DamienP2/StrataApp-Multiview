@@ -30,7 +30,6 @@ use serde_json::{json, Value};
 use tokio::sync::{broadcast, watch};
 
 use crate::{
-    feeds::Trouble,
     now_ms,
     scale::{fast, fit, Fit, Pic, Plan, Rect, ALL},
     screen,
@@ -356,18 +355,8 @@ fn moving(app: &App) -> Value {
     for i in &c.inputs {
         let Some(f) = app.feeds.get(&i.id) else { continue };
         let l = f.levels.read().unwrap().clone();
-        let bad: Vec<Value> = f
-            .troubles()
-            .into_iter()
-            .map(|(t, since)| {
-                let w = match t {
-                    Trouble::Lost => "lost",
-                    Trouble::Frozen => "frozen",
-                    Trouble::Silent => "silent",
-                };
-                json!([w, since])
-            })
-            .collect();
+        let bad: Vec<Value> =
+            f.troubles(&c.alarms.of(&i.source, true)).into_iter().map(|(t, since)| json!([t, since])).collect();
         let tc = f.timecode(f.latest().as_deref());
         src.insert(
             i.id.clone(),
@@ -471,7 +460,7 @@ async fn show(app: Arc<App>, socket: WebSocket) {
                     asked = Instant::now();
                     slots = want.iter().map(|k| (k.clone(), app.shots.ask(&app, k))).collect();
                 }
-                let all = json!(app.alarms.all());
+                let all = json!(app.alarms.last());
                 if all != alarms {
                     alarms = all;
                     let m = json!({ "t": "alarms", "list": alarms });

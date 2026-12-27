@@ -21,6 +21,8 @@ export interface Item {
 export interface Layout {
   items: Item[];
   base: Partial<Opt>;
+  /** La source dont le son sort avec l'écran. */
+  sound?: string;
 }
 export interface Memory {
   id: string;

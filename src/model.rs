@@ -130,6 +130,9 @@ pub const KINDS: [&str; 8] = ["src", "clock", "chrono", "air", "text", "logo", "
 pub struct Layout {
     pub items: Vec<Item>,
     pub base: Opt,
+    /// La source (l'id de son entrée) dont le son sort avec l'écran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sound: Option<String>,
 }
 
 impl Layout {
@@ -265,12 +268,76 @@ pub struct Mixer {
     pub numbers: BTreeMap<String, u16>,
 }
 
+/// Au bout de combien de temps (ms ; 0 : jamais) chaque défaut devient une alarme, et si le Core en
+/// prévient. Rien : comme toutes les sources (ou, pour toutes, comme au départ).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Rule {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lost: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub black: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frozen: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub silent: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub send: Option<bool>,
+}
+
+impl Rule {
+    pub fn check(&self) -> bool {
+        let ok = |v: Option<u32>| v.is_none_or(|v| v == 0 || (1000..=3_600_000).contains(&v));
+        ok(self.lost) && ok(self.black) && ok(self.frozen) && ok(self.silent)
+    }
+}
+
+/// Ce qui vaut pour une source, tout compte fait.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+pub struct Limits {
+    pub lost: u32,
+    pub black: u32,
+    pub frozen: u32,
+    pub silent: u32,
+    pub send: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Rules {
+    pub all: Rule,
+    /// Par clé du Core.
+    pub sources: BTreeMap<String, Rule>,
+}
+
+impl Rules {
+    /// Les délais d'une source (`""` : ceux de toutes) ; `own` : avec les siens, sinon ceux qu'elle
+    /// aurait sans. Un plugin peut n'avoir rien à montrer, une mire est fixe ou muette : leurs
+    /// alarmes ne viennent que si on les demande.
+    pub fn of(&self, key: &str, own: bool) -> Limits {
+        let mine = self.sources.get(key).copied().filter(|_| own).unwrap_or_default();
+        let plugin = key.starts_with("plugin/");
+        let still = plugin || key.starts_with("pattern/");
+        let pick = |mine: Option<u32>, never: bool, all: Option<u32>, first: u32| {
+            mine.unwrap_or(if never { 0 } else { all.unwrap_or(first) })
+        };
+        Limits {
+            lost: pick(mine.lost, plugin, self.all.lost, 1500),
+            black: pick(mine.black, still, self.all.black, 3000),
+            frozen: pick(mine.frozen, still, self.all.frozen, 10_000),
+            silent: pick(mine.silent, still, self.all.silent, 20_000),
+            send: mine.send.or(self.all.send).unwrap_or(true),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct Config {
     pub screens: Vec<Screen>,
     pub inputs: Vec<Input>,
     pub mixers: Vec<Mixer>,
+    pub alarms: Rules,
 }
 
 impl Config {
@@ -339,6 +406,24 @@ mod tests {
     }
 
     #[test]
+    fn limits_of_a_source() {
+        let mut r = Rules::default();
+        let cam = r.of("2110in/cam", true);
+        assert_eq!((cam.lost, cam.black, cam.frozen, cam.silent, cam.send), (1500, 3000, 10_000, 20_000, true));
+        assert_eq!((r.of("plugin/air/a", true).lost, r.of("pattern/x", true).black), (0, 0));
+        assert_eq!(r.of("pattern/x", true).lost, 1500);
+        r.all.black = Some(5000);
+        r.sources.insert("plugin/air/a".into(), Rule { black: Some(2000), send: Some(false), ..Rule::default() });
+        let air = r.of("plugin/air/a", true);
+        assert_eq!((air.lost, air.black, air.send), (0, 2000, false));
+        assert_eq!(r.of("plugin/air/a", false).black, 0);
+        assert_eq!(r.of("2110in/cam", true).black, 5000);
+        assert!(
+            Rule { lost: Some(0), ..Rule::default() }.check() && !Rule { lost: Some(20), ..Rule::default() }.check()
+        );
+    }
+
+    #[test]
     fn the_same_source_gets_its_id_back() {
         let mut c = Config::default();
         let a = c.link("2110in/cam1");
@@ -359,7 +444,7 @@ mod tests {
             at: Some(at.into()),
             ..Item::default()
         };
-        let l = |at: &str| Layout { items: vec![item(at)], base: Opt::default() };
+        let l = |at: &str| Layout { items: vec![item(at)], ..Layout::default() };
         let mut s = Screen::default();
         s.show(l("0:10:00"), 100);
         assert_eq!(s.started["c"], 100);

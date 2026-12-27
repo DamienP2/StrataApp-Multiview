@@ -8,9 +8,18 @@ NDI, IP, sorties d'Air, de Graphics…), envoyés vers les sorties du Core et vi
 - L'image qui sort, en direct. Une case choisie : sa source, son format, **Écouter**, **Agrandir**.
 - **Mémoires** : la disposition et les sources, rappelées d'un clic (clic droit : renommer,
   remplacer, supprimer).
-- **Alarmes** des sources à l'écran : pas de signal (1,5 s), image figée (10 s), silence (20 s). Le
-  bandeau de la source devient l'alarme ; elle sonne dans la page jusqu'à ce que quelqu'un l'acquitte
-  (la cloche coupe le son de cette page seulement).
+- **Alarmes** des sources à l'écran : pas de signal, image noire, image figée, silence. Le bandeau de
+  la source devient l'alarme ; elle sonne dans la page jusqu'à ce que quelqu'un l'acquitte (la cloche
+  coupe le son de cette page seulement).
+- **Son dans la sortie** : celui d'une source, en stéréo, sort avec l'écran (`multiview/<écran>/audio`).
+
+## Alarmes
+
+- **En cours**, **Historique** (30 jours, 5000 au plus) et **Réglages** : au bout de combien de temps
+  chaque alarme vient (d'office 1,5 s, 3 s, 10 s et 20 s), ou jamais ; par défaut, et par source.
+- **Prévenir** : le Core envoie l'alarme (e-mail, webhook, SNMP), selon *Surveillance › Envoi des
+  alertes*. La perte d'une entrée SDI ou IP, le Core la signale déjà lui-même.
+- Mires et flux de plugins : seulement ce qui est réglé pour eux (une mire : sa perte aussi).
 
 ## Modifier
 
@@ -38,7 +47,7 @@ NDI, IP, sorties d'Air, de Graphics…), envoyés vers les sorties du Core et vi
 
 ## Limites
 
-Pas de son dans les sorties : l'écoute se fait dans la page. 16 écrans, 80 éléments par écran.
+16 écrans, 80 éléments par écran.
 
 ## Sous le capot
 

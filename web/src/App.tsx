@@ -1,10 +1,11 @@
 // La page : les écrans tels qu'ils sortent, et leur éditeur.
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowUpRight, Bell, BellOff, Check, Headphones, LayoutGrid, Maximize, Plus, RotateCcw, Settings, SquarePen, TriangleAlert, Volume2 } from 'lucide-react';
-import { confirmDialog, Dropdown, openContextMenu, promptDialog, setTheme, StatusPill, TopBar, UserMenu, type ThemePref } from '@strata/ui';
+import { ArrowRight, ArrowUpRight, Check, Headphones, LayoutGrid, Maximize, Plus, RotateCcw, Settings, SquarePen, TriangleAlert, Volume2 } from 'lucide-react';
+import { confirmDialog, Dropdown, openContextMenu, promptDialog, setTheme, StatusPill, Switch, TopBar, UserMenu, type ThemePref } from '@strata/ui';
+import { AlarmsPage, BellButton, inkOf } from './Alarms';
 import { api, call, report } from './api';
 import { Editor, ELS, type Draft } from './Editor';
-import { bell, connect, listen, useBell, useLive, type Alarm } from './live';
+import { connect, listen, useLive, type Alarm } from './live';
 import { Mini } from './mini';
 import { look, sizeOf, type Memory, type Screen } from './model';
 import { Fit, gap, loud, Output, Picture, SAID, unit } from './mosaic';
@@ -33,20 +34,18 @@ function AlarmLine({ a, me }: { a: Alarm; me: Me }) {
   const now = useLive((s) => (a.to ? 0 : s.now));
   return (
     <div className={a.to || a.ack ? 'off' : ''}>
-      <TriangleAlert size={15} className={a.to ? '' : a.what === 'frozen' ? 'wa' : 'ko'} />
+      <TriangleAlert size={15} className={a.to ? '' : inkOf(a)} />
       <span><b title={a.name}>{a.name}</b><small>{SAID[a.what]} {span((a.to || now) - a.from)}</small></span><time>{hms(a.from).slice(0, 5)}</time>
       {!a.to && !a.ack && me.recall && <button type="button" className="tb" title="Acquitter" aria-label="Acquitter" onClick={() => void call('POST', '/api/alarms/ack', { s: a.s, what: a.what })}><Check size={15} /></button>}
     </div>
   );
 }
 
-function Alarms({ me }: { me: Me }) {
+function Alarms({ me, all }: { me: Me; all: () => void }) {
   const l = useLive((s) => s.alarms);
-  const rings = useBell((b) => b.wanted && b.able);
-  const said = rings ? 'Couper le son' : 'Remettre le son';
   return (
     <>
-      <header>Alarmes<button type="button" className="tb" title={said} aria-label={said} onClick={() => bell(!rings)}>{rings ? <Bell size={15} /> : <BellOff size={15} />}</button></header>
+      <header>Alarmes<span className="sp" /><BellButton /><button type="button" className="tb" title="Historique et réglages" aria-label="Historique et réglages" onClick={all}><ArrowRight size={16} /></button></header>
       <div className="als">{l.map((a) => <AlarmLine key={`${a.s}${a.what}${a.from}`} a={a} me={me} />)}</div>
     </>
   );
@@ -58,7 +57,7 @@ function Measures({ id }: { id: string }) {
   return <><span>Format</span><b>{f || '—'}</b>{lufs != null && <><span>Loudness</span><b>{loud(lufs)} LUFS</b></>}</>;
 }
 
-function Side({ screen, on, me, grow }: { screen: Screen; on: string; me: Me; grow: (id: string) => void }) {
+function Side({ screen, on, me, grow, alarms }: { screen: Screen; on: string; me: Me; grow: (id: string) => void; alarms: () => void }) {
   const sources = useLive((s) => s.sources);
   const solo = useLive((s) => s.solo);
   const i = screen.layout.items.find((x) => x.id === on);
@@ -80,6 +79,7 @@ function Side({ screen, on, me, grow }: { screen: Screen; on: string; me: Me; gr
               {s.video && <button type="button" className="btn" onClick={() => grow(s.id)}><Maximize size={15} />Agrandir</button>}
             </div>
           )}
+          {s && <div className="sws"><Switch label="Son dans la sortie" disabled={!me.recall} checked={screen.layout.sound === s.id} onChange={(v) => void call('PUT', `/api/screens/${screen.id}/sound`, { source: v ? s.id : null })} /></div>}
         </>
       ) : (
         i && (
@@ -89,12 +89,12 @@ function Side({ screen, on, me, grow }: { screen: Screen; on: string; me: Me; gr
           </>
         )
       )}
-      <Alarms me={me} />
+      <Alarms me={me} all={alarms} />
     </aside>
   );
 }
 
-function Direct({ screen, me, head, grow }: { screen: Screen; me: Me; head: React.ReactNode; grow: (id: string) => void }) {
+function Direct({ screen, me, head, grow, alarms }: { screen: Screen; me: Me; head: React.ReactNode; grow: (id: string) => void; alarms: () => void }) {
   const items = screen.layout.items;
   const [on, setOn] = useState('');
   const solo = useLive((s) => s.solo);
@@ -122,7 +122,7 @@ function Direct({ screen, me, head, grow }: { screen: Screen; me: Me; head: Reac
               <Output id={screen.id} />
               {items.map((i) => (
                 <button key={i.id} type="button" className={`pick${picked === i.id ? ' on' : ''}`} aria-label={ELS.find((e) => e[0] === i.k)?.[1] ?? 'Source'} style={{ left: i.x * k, top: i.y * k, width: i.w * k, height: i.h * k, '--k': k } as React.CSSProperties} onClick={() => setOn(i.id)} onDoubleClick={() => i.k === 'src' && i.s && grow(i.s)}>
-                  {i.k === 'src' && i.s && solo === i.s && <span className="ear" style={{ left: (gap(i) + 10) * k, bottom: (gap(i) + 10 + (look(i, screen.layout.base).name === 'dessous' ? unit(i.h) : 0)) * k }}><Volume2 size={14} /></span>}
+                  {i.k === 'src' && i.s && (solo === i.s || screen.layout.sound === i.s) && <span className={`ear${solo === i.s ? '' : ' out-s'}`} style={{ left: (gap(i) + 10) * k, bottom: (gap(i) + 10 + (look(i, screen.layout.base).name === 'dessous' ? unit(i.h) : 0)) * k }}><Volume2 size={14} /></span>}
                 </button>
               ))}
             </>
@@ -137,18 +137,18 @@ function Direct({ screen, me, head, grow }: { screen: Screen; me: Me; head: Reac
           </div>
         )}
       </section>
-      <Side screen={screen} on={picked} me={me} grow={grow} />
+      <Side screen={screen} on={picked} me={me} grow={grow} alarms={alarms} />
     </div>
   );
 }
 
-const draftOf = (s: Screen): Draft => ({ name: s.name, format: s.format, items: s.layout.items, base: s.layout.base });
+const draftOf = (s: Screen): Draft => ({ name: s.name, format: s.format, items: s.layout.items, base: s.layout.base, sound: s.layout.sound });
 const same = (a: Draft, b: Draft) => JSON.stringify(a) === JSON.stringify(b);
 
 export function App() {
   const [me, setMe] = useState<Me | null>(null);
   const { connected, loaded, screens } = useLive(useMemo(() => (s) => s, []));
-  const [tab, setTab] = useState<'direct' | 'editeur'>(() => (location.pathname === '/editeur' ? 'editeur' : 'direct'));
+  const [tab, setTab] = useState<'direct' | 'editeur' | 'alarmes'>(() => (location.pathname === '/editeur' ? 'editeur' : location.pathname === '/alarmes' ? 'alarmes' : 'direct'));
   const [cur, setCur] = useState(() => remember('screen'));
   const [neu, setNeu] = useState(false);
   const [big, setBig] = useState<{ k: 'screen' | 'source'; id: string } | null>(null);
@@ -177,6 +177,7 @@ export function App() {
       if (document.fullscreenElement) void document.exitFullscreen();
     };
   }, [big]);
+  const unseen = useLive((s) => s.alarms.some((a) => !a.to && !a.ack));
   const unsaved = screens.some((s) => drafts[s.id] && !same(drafts[s.id], draftOf(s)));
   useEffect(() => {
     if (!unsaved) return;
@@ -187,9 +188,9 @@ export function App() {
 
   if (!me || !loaded) return null;
   const screen = screens.find((s) => s.id === cur) ?? screens[0];
-  const page = me.edit ? tab : 'direct';
+  const page = me.edit || tab === 'alarmes' ? tab : 'direct';
   const pick = (id: string) => (setCur(id), void remember('screen', id));
-  const go = (t: typeof tab) => (setTab(t), history.replaceState(null, '', t === 'editeur' ? '/editeur' : '/'));
+  const go = (t: typeof tab) => (setTab(t), history.replaceState(null, '', t === 'direct' ? '/' : `/${t}`));
   const at = (path: string) => new URL(path, new URL(me.cockpit!, location.href)).toString();
   const draft = screen && (drafts[screen.id] ?? draftOf(screen));
   const dirty = !!screen && !same(draft, draftOf(screen));
@@ -200,8 +201,8 @@ export function App() {
     void document.documentElement.requestFullscreen?.().catch(() => {});
   };
   async function put() {
-    const { items, base, ...d } = draft;
-    if (await call('PUT', `/api/screens/${screen.id}`, { ...d, layout: { items, base } })) drop(screen.id);
+    const { items, base, sound, ...d } = draft;
+    if (await call('PUT', `/api/screens/${screen.id}`, { ...d, layout: { items, base, sound } })) drop(screen.id);
   }
   const menu = (e: React.MouseEvent, s: Screen) =>
     openContextMenu(e, [
@@ -233,15 +234,18 @@ export function App() {
         <nav className="rail">
           <button type="button" className={page === 'direct' ? 'on' : ''} title="Écrans" aria-label="Écrans" onClick={() => go('direct')}><LayoutGrid size={19} /></button>
           {me.edit && <button type="button" className={page === 'editeur' ? 'on' : ''} title="Modifier" aria-label="Modifier" onClick={() => go('editeur')}><SquarePen size={18} /></button>}
+          <button type="button" className={page === 'alarmes' ? 'on' : ''} title="Alarmes" aria-label="Alarmes" onClick={() => go('alarmes')}><TriangleAlert size={18} />{unseen && <i className="dot" />}</button>
           <span className="sp" />
           {me.user.admin && me.cockpit && <button type="button" title="Réglages (dans Strata Core)" aria-label="Réglages (dans Strata Core)" onClick={() => (location.href = at('reglages/applis/multiview'))}><Settings size={18} /><ArrowUpRight size={10} className="outw" /></button>}
         </nav>
-        {!screen ? (
+        {page === 'alarmes' ? (
+          <AlarmsPage acks={me.recall} edits={me.edit} />
+        ) : !screen ? (
           <div className="none">{me.edit && <button type="button" className="btn pri" onClick={() => setNeu(true)}><Plus size={16} />Nouvel écran</button>}</div>
         ) : page === 'editeur' ? (
           <Editor key={screen.id} draft={draft} set={(d) => setDrafts((l) => ({ ...l, [screen.id]: d }))} head={head} link={me.user.admin && me.cockpit ? () => (location.href = at('reglages/flux/routage')) : undefined} />
         ) : (
-          <Direct key={screen.id} screen={screen} me={me} head={head} grow={(id) => show({ k: 'source', id })} />
+          <Direct key={screen.id} screen={screen} me={me} head={head} grow={(id) => show({ k: 'source', id })} alarms={() => go('alarmes')} />
         )}
       </div>
       {big && <div className="out big" onClick={() => setBig(null)}>{big.k === 'screen' ? <Output id={big.id} full /> : <Picture id={big.id} big />}</div>}

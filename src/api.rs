@@ -1,7 +1,7 @@
 //! L'API de Multiview : les écrans, leurs mémoires, les images, le tally.
 use axum::{
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post, put},
@@ -12,8 +12,10 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 use crate::{
-    admin, bad, blocking, images, live,
-    model::{Config, Layout, Memory, Mixer, Screen, FORMATS},
+    admin, bad, blocking,
+    feeds::Trouble,
+    images, live,
+    model::{Config, Layout, Memory, Mixer, Rule, Screen, FORMATS},
     new_id, now_ms, screen,
     user::User,
     ApiResult, App,
@@ -32,7 +34,10 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/screens/{id}/memories/{mid}/recall", post(recall))
         .route("/api/images", post(image).layer(DefaultBodyLimit::max(24 << 20)))
         .route("/api/images/{id}", get(picture))
+        .route("/api/screens/{id}/sound", put(sound))
+        .route("/api/alarms", get(history))
         .route("/api/alarms/ack", post(ack))
+        .route("/api/alarms/rules", get(rules).put(rule))
         .route("/api/tally", get(tally))
         .route("/api/mixers", post(mixer))
         .route("/api/mixers/{id}", put(mixer_edit).delete(mixer_remove))
@@ -49,18 +54,79 @@ async fn state(State(s): State<Arc<App>>, _me: User) -> Json<Value> {
     Json(v)
 }
 
-/// L'alarme vue par quelqu'un.
+/// L'alarme vue par quelqu'un ; sans rien : toutes.
 #[derive(Deserialize)]
 struct Seen {
-    s: String,
-    what: String,
+    s: Option<String>,
+    what: Option<Trouble>,
 }
 
 async fn ack(State(s): State<Arc<App>>, me: User, Json(b): Json<Seen>) -> ApiResult<StatusCode> {
     allowed(me.recalls())?;
-    if !s.alarms.ack(&b.s, &b.what) {
+    let by = if me.display.is_empty() { &me.name } else { &me.display };
+    let done = s.alarms.ack(b.s.as_deref(), b.what, by);
+    if !done && b.s.is_some() {
         return Err(bad("this alarm is over"));
     }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct Search {
+    s: Option<String>,
+    what: Option<Trouble>,
+    #[serde(default)]
+    skip: usize,
+}
+
+/// L'historique, le plus récent d'abord, par deux cents.
+async fn history(State(s): State<Arc<App>>, _me: User, Query(q): Query<Search>) -> Json<Value> {
+    let (l, more) = s.alarms.find(q.s.as_deref().filter(|x| !x.is_empty()), q.what, q.skip, 200);
+    Json(json!({ "list": l, "more": more, "sources": s.alarms.names() }))
+}
+
+/// Les délais de toutes les sources, puis de chacune : ce qu'elle a en propre, ce qu'elle aurait sans.
+async fn rules(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
+    allowed(me.edits())?;
+    let c = s.config();
+    let sources: Vec<Value> = c
+        .inputs
+        .iter()
+        .map(|i| {
+            let x = s.feeds.get(&i.id).map(|f| f.source.read().unwrap().clone()).unwrap_or_default();
+            json!({ "key": i.source, "id": i.id, "name": screen::name_of(&c, &s, &i.id), "video": x.video.is_some() || x.gone,
+                    "audio": !x.audio.is_empty() || x.gone, "own": c.alarms.sources.get(&i.source).copied().unwrap_or_default(),
+                    "without": c.alarms.of(&i.source, false) })
+        })
+        .collect();
+    Ok(Json(json!({ "all": c.alarms.of("", false), "sources": sources })))
+}
+
+#[derive(Deserialize)]
+struct RuleOf {
+    /// La clé de la source ; vide : toutes.
+    #[serde(default)]
+    source: String,
+    rule: Rule,
+}
+
+async fn rule(State(s): State<Arc<App>>, me: User, Json(b): Json<RuleOf>) -> ApiResult<StatusCode> {
+    allowed(me.edits())?;
+    s.change(|c| {
+        if !b.rule.check() {
+            return Err("this time is not valid".into());
+        }
+        if b.source.is_empty() {
+            c.alarms.all = b.rule;
+        } else if b.rule == Rule::default() {
+            c.alarms.sources.remove(&b.source);
+        } else if c.inputs.iter().any(|i| i.source == b.source) {
+            c.alarms.sources.insert(b.source.clone(), b.rule);
+        } else {
+            return Err("this source does not exist".into());
+        }
+        Ok(())
+    })?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -174,6 +240,28 @@ async fn source(
         let i = x.layout.items.iter_mut().find(|i| i.id == item && i.k == "src").ok_or("this screen has changed")?;
         i.s = source;
         x.memory = None;
+        Ok(())
+    })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// La source dont le son sort avec l'écran (aucune : muet).
+async fn sound(
+    State(s): State<Arc<App>>,
+    me: User,
+    Path(id): Path<String>,
+    Json(b): Json<Pick>,
+) -> ApiResult<StatusCode> {
+    allowed(me.recalls())?;
+    s.change(|c| {
+        let source = b.source.clone().filter(|x| !x.is_empty());
+        if source.as_ref().is_some_and(|x| !c.inputs.iter().any(|i| i.id == *x)) {
+            return Err("this source does not exist".into());
+        }
+        let x = c.screen(&id)?;
+        if x.layout.sound != source {
+            (x.layout.sound, x.memory) = (source, None);
+        }
         Ok(())
     })?;
     Ok(StatusCode::NO_CONTENT)

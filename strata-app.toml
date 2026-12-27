@@ -51,6 +51,18 @@ params = [
 ]
 
 [[api.commands]]
+id = "sound"
+group = "Écrans"
+name = "Changer le son d'un écran"
+description = "Le son d'une source reliée sort avec l'écran ; vide : muet."
+http = "PUT /screens/{screen}/sound"
+body = '{"source": "{source}"}'
+params = [
+  { id = "screen", name = "Écran", description = "id ou nom", example = "Régie A" },
+  { id = "source", name = "Source", description = "id de la source reliée", example = "s1" },
+]
+
+[[api.commands]]
 id = "start"
 group = "Écrans"
 name = "Relancer un compte à rebours"

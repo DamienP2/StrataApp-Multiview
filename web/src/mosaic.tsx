@@ -22,7 +22,7 @@ function Vu({ n, id }: { n: number; id?: string }) {
   return <span className="mvu" style={{ gap: n > 4 ? 2 : n > 2 ? 3 : 4 }}>{Array.from({ length: n }, (_, c) => <i key={c} style={{ '--v': (lv[c] ?? 0) / 100 } as CSSProperties}><b /></i>)}</span>;
 }
 
-export const SAID = { lost: 'Pas de signal', frozen: 'Image figée', silent: 'Silence' } as const;
+export const SAID = { lost: 'Pas de signal', black: 'Image noire', frozen: 'Image figée', silent: 'Silence' } as const;
 export const loud = (v: number) => v.toFixed(1).replace('-', '−').replace('.', ',');
 /** La taille du bandeau du nom, l'écart autour d'une carte. */
 export const unit = (h: number) => Math.round(Math.max(27, Math.min(44, h * 0.095)));

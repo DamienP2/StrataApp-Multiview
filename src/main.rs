@@ -13,6 +13,7 @@ mod model;
 mod paint;
 mod scale;
 mod screen;
+mod sound;
 mod strata;
 mod tally;
 mod user;
@@ -93,7 +94,7 @@ impl App {
             zone: RwLock::new(jiff::tz::TimeZone::system()),
             feeds: Default::default(),
             tally: Default::default(),
-            alarms: Default::default(),
+            alarms: alarms::Alarms::load(&data_dir),
             screens: Default::default(),
             shots: Default::default(),
             dests: Default::default(),
@@ -313,12 +314,13 @@ async fn main() {
     let app = Arc::new(App::new(data_dir, &core_url));
     tracing::info!("Strata Multiview {} on {bind}, Core {core_url}", env!("CARGO_PKG_VERSION"));
     type Job = fn(&Arc<App>);
-    let jobs: [(&str, Job); 7] = [
+    let jobs: [(&str, Job); 8] = [
         ("mv-suivi", |a| follow(a)),
         ("mv-etat", |a| status(a)),
         ("mv-son", |a| feeds::listen(a)),
         ("mv-vignettes", |a| live::sources(a)),
         ("mv-alarmes", |a| alarms::watch(a)),
+        ("mv-alertes", |a| alarms::tell(a)),
         ("mv-plugins", |a| tally::ask(a)),
         ("mv-sorties", |a| dests::Dests::run(a)),
     ];
@@ -344,7 +346,11 @@ async fn main() {
         _ = term.recv() => {}
         _ = tokio::signal::ctrl_c() => {}
     }
-    let _ = tokio::task::spawn_blocking(move || app.dests.give_back(&app)).await;
+    let _ = tokio::task::spawn_blocking(move || {
+        app.alarms.save();
+        app.dests.give_back(&app)
+    })
+    .await;
     tracing::info!("Strata Multiview stopped");
     std::process::exit(0);
 }

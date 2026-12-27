@@ -6,7 +6,7 @@
 //!   source régulière sort sans image sautée ni répétée.
 //! - Le son : un seul fil, des blocs de 20 ms au même retard que l'image ; ses crêtes, sa sonie, et
 //!   le son lui-même pour qui l'écoute.
-//! - Ce qui ne va pas : plus de signal, image figée, silence.
+//! - Ce qui ne va pas : plus de signal, image noire, image figée, silence.
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
@@ -16,11 +16,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use serde::{Deserialize, Serialize};
 use strata_mxl::{AudioReader, DataReader, Follow};
 use tokio::sync::broadcast;
 
 use crate::{
     core::Source,
+    model::Limits,
     now_ms,
     scale::{halve, Pic},
     App,
@@ -30,10 +32,6 @@ use crate::{
 const KEPT: usize = 10;
 /// Sans image depuis : le signal est perdu.
 const LOST: Duration = Duration::from_millis(1000);
-/// La même image depuis : figée.
-pub const FROZEN: i64 = 10_000;
-/// Sans son depuis : silence.
-pub const SILENT: i64 = 20_000;
 /// Un bloc de son : 20 ms.
 pub const BLOCK: u64 = 960;
 /// Le retard d'une source ne monte pas au-delà.
@@ -62,10 +60,12 @@ pub struct Levels {
     pub lufs: Option<f32>,
 }
 
-/// Ce qui ne va pas, et depuis quand (ms).
-#[derive(Clone, Copy, PartialEq, Debug)]
+/// Ce qui ne va pas.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[serde(rename_all = "lowercase")]
 pub enum Trouble {
     Lost,
+    Black,
     Frozen,
     Silent,
 }
@@ -83,6 +83,8 @@ pub struct Feed {
     /// La dernière image (ms), et depuis quand elle ne change plus.
     seen: AtomicI64,
     still: AtomicI64,
+    /// La dernière image qui n'était pas noire (ms).
+    lit: AtomicI64,
     /// Depuis quand rien ne s'entend.
     quiet: AtomicI64,
     /// Son format (« 1080i50 »).
@@ -105,6 +107,7 @@ impl Feed {
             stop: AtomicBool::new(false),
             seen: AtomicI64::new(0),
             still: AtomicI64::new(0),
+            lit: AtomicI64::new(0),
             quiet: AtomicI64::new(0),
             format: RwLock::default(),
             levels: RwLock::default(),
@@ -120,6 +123,7 @@ impl Feed {
             // Elle repart : ni perdue ni figée tant qu'elle n'a pas eu le temps d'arriver.
             self.seen.store(now, Ordering::Relaxed);
             self.still.store(now, Ordering::Relaxed);
+            self.lit.store(now, Ordering::Relaxed);
             self.quiet.store(now, Ordering::Relaxed);
         }
         if full {
@@ -177,34 +181,33 @@ impl Feed {
     }
 
     /// Le retard de ses images, en échantillons à 48 kHz.
-    fn delay_samples(&self) -> u64 {
+    pub fn delay_samples(&self) -> u64 {
         self.delay.load(Ordering::Relaxed) * 48 / 1_000_000
     }
 
-    /// Ce qui ne va pas, tant qu'elle est montrée, et depuis quand.
-    pub fn troubles(&self) -> Vec<(Trouble, i64)> {
-        // Un plugin peut n'avoir rien à montrer ; une mire peut être fixe ou muette.
-        let key = self.source.read().unwrap().key.clone();
-        if !self.shown() || key.starts_with("plugin/") {
+    /// Ce qui ne va pas depuis plus longtemps que permis, tant qu'elle est montrée, et depuis quand.
+    pub fn troubles(&self, max: &Limits) -> Vec<(Trouble, i64)> {
+        if !self.shown() {
             return vec![];
         }
         let now = now_ms();
         let since = |a: &AtomicI64| a.load(Ordering::Relaxed);
+        let past = |a: &AtomicI64, max: u32| max > 0 && now - since(a) > max as i64;
         let (video, audio) = {
             let s = self.source.read().unwrap();
-            (s.video.is_some(), !s.audio.is_empty())
+            (s.video.is_some() || s.gone, !s.audio.is_empty())
         };
-        if (video || self.source.read().unwrap().gone) && now - since(&self.seen) > 1500 {
-            return vec![(Trouble::Lost, since(&self.seen))];
-        }
-        if key.starts_with("pattern/") {
-            return vec![];
+        if video && now - since(&self.seen) > 1000 {
+            // Sans image, le reste ne dit plus rien.
+            return if past(&self.seen, max.lost) { vec![(Trouble::Lost, since(&self.seen))] } else { vec![] };
         }
         let mut l = vec![];
-        if video && now - since(&self.still) > FROZEN {
+        if video && past(&self.lit, max.black) {
+            l.push((Trouble::Black, since(&self.lit)));
+        } else if video && past(&self.still, max.frozen) && (max.black == 0 || now - since(&self.lit) < 1000) {
             l.push((Trouble::Frozen, since(&self.still)));
         }
-        if audio && now - since(&self.quiet) > SILENT {
+        if audio && past(&self.quiet, max.silent) {
             l.push((Trouble::Silent, since(&self.quiet)));
         }
         l
@@ -351,9 +354,19 @@ fn read(app: &App, f: &Feed) {
         let ahead = if v.interlaced { 0 } else { 20_000_000 };
         f.delay.store(late.note(mxl.now_ns().saturating_sub(made[0].t) + ahead, period), Ordering::Relaxed);
         let now = now_ms();
-        f.seen.store(now, Ordering::Relaxed);
-        if frames.is_multiple_of(4) && moved(&mut look, &made[0]) {
+        if now - f.seen.swap(now, Ordering::Relaxed) > 1000 {
+            // Le signal revient : ni noir, ni figé, ni muet depuis avant sa perte.
             f.still.store(now, Ordering::Relaxed);
+            f.lit.store(now, Ordering::Relaxed);
+            f.quiet.store(now, Ordering::Relaxed);
+        }
+        if frames.is_multiple_of(4) {
+            if moved(&mut look, &made[0]) {
+                f.still.store(now, Ordering::Relaxed);
+            }
+            if !dark(&made[0]) {
+                f.lit.store(now, Ordering::Relaxed);
+            }
         }
         if frames.is_multiple_of(25) {
             let said = format_of(v.height, v.interlaced, rate);
@@ -439,6 +452,13 @@ fn moved(look: &mut Vec<u8>, p: &Pic) -> bool {
         look.extend(now());
     }
     changed
+}
+
+/// L'image est-elle noire ? Un logo de chaîne peut y rester : jusqu'à 2 % de points clairs.
+fn dark(p: &Pic) -> bool {
+    let l = &p.levels[2];
+    let lit = l.iter().skip(1).step_by(2).filter(|v| **v > 32).count();
+    lit * 50 <= l.len() / 2
 }
 
 /// Une crête (0 à 1 de la pleine échelle) sur l'échelle des niveaux : −50 à 0 dBFS.
@@ -658,6 +678,13 @@ mod tests {
         assert!(half.levels[0].is_empty() && half.levels[1] == p.levels[1] && half.levels[2] == p.levels[2]);
         let mut look = vec![];
         assert!(moved(&mut look, &p) && !moved(&mut look, &p));
+        assert!(!dark(&p));
+        half.levels[2].as_chunks_mut::<2>().0.fill([128, 16]);
+        assert!(dark(&half));
+        half.levels[2][1..7].fill(235);
+        assert!(dark(&half), "a small logo stays");
+        half.levels[2][1..60].fill(235);
+        assert!(!dark(&half));
         p.levels[2].iter_mut().for_each(|v| *v ^= 64);
         assert!(moved(&mut look, &p));
     }

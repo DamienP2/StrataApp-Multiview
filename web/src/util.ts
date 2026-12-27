@@ -10,6 +10,8 @@ export function setZone(tz: string | null) {
   }
 }
 
+/** « lun. 28 déc. » */
+export const day = (ms: number) => new Date(ms).toLocaleDateString('fr-FR', { timeZone: zone, weekday: 'short', day: 'numeric', month: 'short' });
 export const hms = (ms: number) => new Date(ms).toLocaleTimeString('fr-FR', { timeZone: zone });
 
 /** « 0:14 », « 1:02:34 ». */

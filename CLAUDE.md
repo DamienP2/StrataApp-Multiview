@@ -8,6 +8,8 @@ Textes et commits en français. Tout ce qui entre et sort se relie dans le Routa
   l'entrée, tiré de la clé de la source : reliée de nouveau, elle retrouve ses cases.
 - `src/feeds.rs` : un fil par source (image réduite, niveaux, LUFS, défauts). `src/screen.rs` : un fil
   par écran, qui compose (`compose.rs`, `scale.rs`, `paint.rs`) et écrit `multiview/<écran>`.
+- `src/alarms.rs` : les alarmes, leur historique (`alarms.json`), ce qui en est dit au Core.
+  `src/sound.rs` : le son qui sort avec un écran.
 - `src/tally.rs` : TSL 3.1 / 5.0, et ce que disent Air et Graphics (`live` de `/api/sources`).
 - `src/live.rs` : WebSocket de la page ; n'envoie que ce qu'elle montre, au rythme où elle dessine.
 - `src/strata.rs` : contrat du Core ; `src/dests.rs` : ses sorties ; `src/api.rs` : l'API.

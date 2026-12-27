@@ -20,6 +20,7 @@ use crate::{
     now_ms,
     paint::{Cache, Canvas, Sprite},
     scale::{wants_full, Scan, ALL},
+    sound::Sound,
     tally::Tally,
     App,
 };
@@ -67,6 +68,7 @@ fn run(app: &Arc<App>, id: &str, stop: &AtomicBool) {
     let mut out: Option<(VideoWriter, &'static str)> = None;
     let mut pacer = Pacer::new();
     let mut kept = Kept::default();
+    let mut sound = Sound::default();
     let mut caches: Vec<Cache> = Vec::new();
     let (mut b, mut turned) = (Vec::<u8>::new(), Vec::<u8>::new());
     let mut said = String::new();
@@ -109,8 +111,10 @@ fn run(app: &Arc<App>, id: &str, stop: &AtomicBool) {
         }
         let Some((writer, _)) = &mut out else { continue };
         let at = pacer.wait(writer);
-        if last.is_some_and(|l| at > l + 1) {
-            missed += at - last.unwrap() - 1;
+        // Une image entrelacée prend deux places dans le flux.
+        let step = 1 + interlaced as u64;
+        if let Some(l) = last {
+            missed += (at.saturating_sub(l) / step).saturating_sub(1);
         }
         last = Some(at);
         if since.elapsed() > Duration::from_secs(60) {
@@ -141,9 +145,16 @@ fn run(app: &Arc<App>, id: &str, stop: &AtomicBool) {
         } else {
             &b
         };
+        let (num, den) = writer.grain_rate();
+        let sample = |i: u64| (i as u128 * 48_000 * den as u128 / num.max(1) as u128) as u64;
+        let (from, to) = (sample(at), sample(at + 1 + interlaced as u64));
         if let Err(e) = writer.write_uyvy_at(whole, w as usize * 2, at) {
             out = None;
             fail(e);
+            continue;
+        }
+        if let Some(mxl) = app.mxl() {
+            sound.put(app, &mxl, s, from, (to - from) as usize);
         }
     }
 }
@@ -272,7 +283,8 @@ fn cells(app: &App, c: &Config, s: &Screen, k: f32, t: u64, field: u64, kept: &m
                 let place = compose::picture_at(i, &look, k);
                 let (w, h, fields) = pics.first().map_or((1920, 1080, true), |(p, _)| (p.w, p.h, p.field.is_some()));
                 f.show(wants_full(place, w, h, fields, scans[0].1));
-                let trouble = f.troubles().into_iter().next().map(|(w, since)| (w, span(now_ms() - since)));
+                let limits = c.alarms.of(&f.source.read().unwrap().key, true);
+                let trouble = f.troubles(&limits).into_iter().next().map(|(w, since)| (w, span(now_ms() - since)));
                 // Sans trame du tout, l'image reste noire.
                 let pics = if pics.len() == scans.len() { pics } else { vec![] };
                 let levels = f.levels.read().unwrap().clone();
@@ -337,7 +349,7 @@ fn cells(app: &App, c: &Config, s: &Screen, k: f32, t: u64, field: u64, kept: &m
                 What::Levels { v: l.v, lufs: l.lufs.map_or("−∞".into(), lufs) }
             }
             _ => {
-                let one = |a: Alarm| (a.name.clone(), a.trouble(), span(now_ms() - a.from), a.ack);
+                let one = |a: Alarm| (a.name.clone(), a.what, span(now_ms() - a.from), a.ack);
                 What::Alarms(app.alarms.now().into_iter().map(one).collect())
             }
         };

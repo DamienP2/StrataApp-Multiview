@@ -22,6 +22,7 @@ export interface Draft {
   format: string;
   items: Item[];
   base: Partial<Opt>;
+  sound?: string;
 }
 
 /** L'image choisie, en PNG de 2048 points au plus. */
@@ -134,7 +135,7 @@ export function Editor({ draft, set, head, link }: { draft: Draft; set: (d: Draf
           {one.k === 'logo' && <><span>Image</span><button type="button" className="btn" onClick={() => file.current?.click()}>Choisir</button></>}
         </div>}
         {one && <><header>Place</header><div className="xy">{(['x', 'y', 'w', 'h'] as const).map((k) => <label key={k}><small>{{ x: 'X', y: 'Y', w: 'L', h: 'H' }[k]}</small><input className="inp" inputMode="numeric" value={one[k]} onChange={(e) => { const v = Math.max(k === 'w' || k === 'h' ? 1 : 0, Math.min(4000, Number(e.target.value.replace(/\D/g, '')))); edit(k === 'w' && ratio && one.k === 'src' ? { w: v, h: Math.round((v * one.h) / one.w) } : k === 'h' && ratio && one.k === 'src' ? { h: v, w: Math.round((v * one.w) / one.h) } : { [k]: v }); }} /></label>)}<button type="button" className={`tb${ratio ? ' on' : ''}`} title="Garder les proportions" onClick={() => setRatio(!ratio)}><Lock size={14} /></button></div></>}
-        {!one && !sel.length && <div className="ed"><span>Nom</span><input className="inp" maxLength={60} value={name} onChange={(e) => set({ ...draft, name: e.target.value })} /><span>Format</span><Dropdown value={format} options={OUTPUTS} onChange={reformat} /></div>}
+        {!one && !sel.length && <div className="ed"><span>Nom</span><input className="inp" maxLength={60} value={name} onChange={(e) => set({ ...draft, name: e.target.value })} /><span>Format</span><Dropdown value={format} options={OUTPUTS} onChange={reformat} /><span>Son</span><Dropdown value={draft.sound ?? ''} options={[{ value: '', label: 'Sans' }, ...sources.map((x) => ({ value: x.id, label: x.name, detail: x.kind }))]} onChange={(v) => { keep(); set({ ...draft, sound: v || undefined }); }} /></div>}
         {isSrc && <><header>Habillage</header><div className="ed">
           <span>Nom</span><Seg v={o.name} o={[['dessous', 'Dessous'], ['bas', 'Bas'], ['haut', 'Haut'], ['sans', 'Sans']]} on={(v) => setO({ name: v })} />
           <span>Tally</span><Seg v={o.tally} o={[['voyant', 'Voyant'], ['bandeau', 'Bandeau'], ['cadre', 'Cadre']]} on={(v) => setO({ tally: v })} />

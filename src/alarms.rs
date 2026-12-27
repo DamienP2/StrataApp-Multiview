@@ -28,6 +28,25 @@ pub struct Alarm {
     /// Qui.
     #[serde(default)]
     pub by: String,
+    /// Le pire niveau d'une alarme de niveau (dBFS, LUFS).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v: Option<f32>,
+    /// Quand elle est venue (ms) : `from`, plus le délai réglé.
+    #[serde(default)]
+    pub at: i64,
+}
+
+/// Ce qui ne va pas maintenant : l'entrée, son nom, quoi, depuis quand, à quel niveau.
+pub type Noted = (String, String, Trouble, i64, Option<f32>);
+
+/// Le niveau le plus loin de ce qu'il devrait être, au dixième.
+fn worst(t: Trouble, a: Option<f32>, b: Option<f32>) -> Option<f32> {
+    let b = b.map(|v| (v * 10.0).round() / 10.0);
+    let far = |v: f32| if t == Trouble::Loud { (v + 23.0).abs() } else { v };
+    match (a, b) {
+        (Some(x), Some(y)) => Some(if far(y) > far(x) { y } else { x }),
+        _ => a.or(b),
+    }
 }
 
 /// Ce qui ne va pas, comme on le dit à l'écran.
@@ -37,6 +56,10 @@ pub fn said(t: Trouble) -> &'static str {
         Trouble::Black => "Image noire",
         Trouble::Frozen => "Image figée",
         Trouble::Silent => "Silence",
+        Trouble::Left => "Voie gauche absente",
+        Trouble::Right => "Voie droite absente",
+        Trouble::Hot => "Trop fort",
+        Trouble::Loud => "Loudness",
     }
 }
 
@@ -47,6 +70,10 @@ fn over(t: Trouble) -> &'static str {
         Trouble::Black => "image revenue",
         Trouble::Frozen => "l’image bouge de nouveau",
         Trouble::Silent => "son revenu",
+        Trouble::Left => "voie gauche revenue",
+        Trouble::Right => "voie droite revenue",
+        Trouble::Hot => "niveau redescendu",
+        Trouble::Loud => "loudness revenue à la norme",
     }
 }
 
@@ -98,6 +125,22 @@ impl Alarms {
         l.iter().enumerate().filter(|(i, a)| *i < 50 || a.to == 0).map(|(_, a)| a.clone()).collect()
     }
 
+    /// La source que montre « Source en alarme » : celles qui ne sont pas acquittées, une fois
+    /// chacune, tour à tour toutes les cinq secondes à partir de la dernière venue (`last` : elle
+    /// seule). Rend l'alarme, son rang et leur nombre. La page fait pareil (`mosaic.tsx`).
+    pub fn turn(&self, last: bool, now: i64) -> Option<(Alarm, usize, usize)> {
+        let l = self.list.read().unwrap();
+        let mut one: Vec<&Alarm> = vec![];
+        for a in l.iter().filter(|a| a.to == 0 && !a.ack) {
+            if !one.iter().any(|x| x.s == a.s) {
+                one.push(a);
+            }
+        }
+        let first = one.first()?;
+        let i = if last { 0 } else { ((now - first.at).max(0) / 5000) as usize % one.len() };
+        Some((one[i].clone(), i, if last { 1 } else { one.len() }))
+    }
+
     /// Celles d'une source, d'un défaut ; et s'il y en a d'autres après.
     pub fn find(&self, s: Option<&str>, what: Option<Trouble>, skip: usize, most: usize) -> (Vec<Alarm>, bool) {
         let l = self.list.read().unwrap();
@@ -113,24 +156,28 @@ impl Alarms {
         self.list.read().unwrap().iter().rev().map(|a| (a.s.clone(), a.name.clone())).collect()
     }
 
-    /// Ce qui ne va pas maintenant : (entrée, nom, quoi, depuis quand).
-    pub fn note(&self, l: &[(String, String, Trouble, i64)]) {
+    /// Ce qui ne va pas maintenant.
+    pub fn note(&self, l: &[Noted]) {
         self.note_at(l, self.born.elapsed() < START);
     }
 
-    fn note_at(&self, l: &[(String, String, Trouble, i64)], start: bool) {
+    fn note_at(&self, l: &[Noted], start: bool) {
         let mut old = self.list.write().unwrap();
         let mut changed = false;
         if !start {
             for a in old.iter_mut().filter(|a| a.to == 0) {
-                if !l.iter().any(|(s, _, t, _)| *s == a.s && *t == a.what) {
+                if !l.iter().any(|x| x.0 == a.s && x.2 == a.what) {
                     a.to = now_ms();
                     changed = true;
                 }
             }
         }
-        for (s, name, t, from) in l {
-            if !old.iter().any(|a| a.to == 0 && a.s == *s && a.what == *t) {
+        for (s, name, t, from, v) in l {
+            if let Some(a) = old.iter_mut().find(|a| a.to == 0 && a.s == *s && a.what == *t) {
+                let v = worst(*t, a.v, *v);
+                changed |= v != a.v;
+                a.v = v;
+            } else {
                 old.push_front(Alarm {
                     s: s.clone(),
                     name: name.clone(),
@@ -139,6 +186,8 @@ impl Alarms {
                     to: 0,
                     ack: false,
                     by: String::new(),
+                    v: worst(*t, None, *v),
+                    at: now_ms(),
                 });
                 changed = true;
             }
@@ -179,13 +228,17 @@ pub fn watch(app: &App) {
         let watched: HashSet<&str> = c
             .screens
             .iter()
-            .flat_map(|s| s.layout.items.iter().filter(|i| i.k == "src" && i.o.over(&s.layout.base).alarm))
+            .flat_map(|s| {
+                let watches =
+                    |i: &&model::Item| matches!(i.k.as_str(), "src" | "bad") && i.o.over(&s.layout.base).alarm;
+                s.layout.items.iter().filter(watches)
+            })
             .filter_map(|i| i.s.as_deref())
             .collect();
         for i in c.inputs.iter().filter(|i| watched.contains(i.id.as_str())) {
             let Some(f) = app.feeds.get(&i.id) else { continue };
             for (t, since) in f.troubles(&c.alarms.of(&i.source, true)) {
-                l.push((i.id.clone(), f.source.read().unwrap().name.clone(), t, since));
+                l.push((i.id.clone(), f.source.read().unwrap().name.clone(), t, since, f.level(t)));
             }
         }
         app.alarms.note(&l);
@@ -249,8 +302,35 @@ mod tests {
         Alarms::load(&dir)
     }
 
-    fn one(t: Trouble) -> (String, String, Trouble, i64) {
-        ("s1".into(), "CAM 1".into(), t, now_ms())
+    fn one(t: Trouble) -> Noted {
+        ("s1".into(), "CAM 1".into(), t, now_ms(), None)
+    }
+
+    #[test]
+    fn the_source_in_alarm_takes_turns() {
+        let a = empty();
+        assert!(a.turn(false, now_ms()).is_none());
+        let of = |s: &str, t| (s.to_string(), s.to_string(), t, 0, None);
+        a.note_at(&[of("s1", Trouble::Lost)], false);
+        a.note_at(&[of("s1", Trouble::Lost), of("s2", Trouble::Silent), of("s2", Trouble::Black)], false);
+        let t = a.now()[0].at;
+        let at = |ms: i64, last| a.turn(last, t + ms).map(|(a, i, n)| (a.s, i, n)).unwrap();
+        assert_eq!(at(0, false), ("s2".into(), 0, 2), "the last one first");
+        assert_eq!(at(5100, false), ("s1".into(), 1, 2));
+        assert_eq!(at(10_100, false), ("s2".into(), 0, 2));
+        assert_eq!(at(5100, true), ("s2".into(), 0, 1));
+        a.ack(Some("s2"), None, "Léa");
+        assert_eq!(at(0, false), ("s1".into(), 0, 1), "a seen one leaves");
+    }
+
+    #[test]
+    fn the_worst_level_is_kept() {
+        let a = empty();
+        for v in [-0.8, -0.42, -0.9] {
+            a.note_at(&[("s1".into(), "CAM 1".into(), Trouble::Hot, 0, Some(v))], false);
+        }
+        assert_eq!((a.now().len(), a.now()[0].v), (1, Some(-0.4)));
+        assert_eq!(worst(Trouble::Loud, Some(-19.0), Some(-29.0)), Some(-29.0));
     }
 
     #[test]

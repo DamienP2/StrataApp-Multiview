@@ -68,7 +68,28 @@ pub enum Trouble {
     Black,
     Frozen,
     Silent,
+    /// La gauche, la droite muette pendant que l'autre s'entend.
+    Left,
+    Right,
+    /// Trop fort.
+    Hot,
+    /// La sonie d'une minute, loin de −23 LUFS.
+    Loud,
 }
+
+impl Trouble {
+    /// Le programme passe quand même : en orange.
+    pub fn mild(self) -> bool {
+        matches!(self, Trouble::Frozen | Trouble::Hot | Trouble::Loud)
+    }
+}
+
+/// Les deux voies muettes depuis si longtemps : un silence (ms).
+const SILENCE: i64 = 20_000;
+/// Un son trop fort l'est encore tant qu'il l'a été dans ces 10 s ; la sonie, au bout de 10 s.
+const HOLD: i64 = 10_000;
+/// Ce que la sonie doit être (EBU R 128).
+const TARGET: f32 = -23.0;
 
 pub struct Feed {
     pub id: String,
@@ -85,8 +106,15 @@ pub struct Feed {
     still: AtomicI64,
     /// La dernière image qui n'était pas noire (ms).
     lit: AtomicI64,
-    /// Depuis quand rien ne s'entend.
+    /// Depuis quand rien ne s'entend ; à gauche, à droite.
     quiet: AtomicI64,
+    sides: [AtomicI64; 2],
+    /// Trop fort : depuis quand, la dernière fois, et la plus haute crête (dBFS).
+    hot: (AtomicI64, AtomicI64),
+    peak: RwLock<f32>,
+    /// La dernière fois que la sonie d'une minute était bonne, et combien elle vaut.
+    fair: AtomicI64,
+    minute: RwLock<Option<f32>>,
     /// Son format (« 1080i50 »).
     pub format: RwLock<String>,
     pub levels: RwLock<Levels>,
@@ -109,6 +137,11 @@ impl Feed {
             still: AtomicI64::new(0),
             lit: AtomicI64::new(0),
             quiet: AtomicI64::new(0),
+            sides: Default::default(),
+            hot: Default::default(),
+            peak: RwLock::new(0.0),
+            fair: AtomicI64::new(0),
+            minute: RwLock::default(),
             format: RwLock::default(),
             levels: RwLock::default(),
             sound: broadcast::channel(64).0,
@@ -124,10 +157,27 @@ impl Feed {
             self.seen.store(now, Ordering::Relaxed);
             self.still.store(now, Ordering::Relaxed);
             self.lit.store(now, Ordering::Relaxed);
-            self.quiet.store(now, Ordering::Relaxed);
+            self.hush(now);
         }
         if full {
             self.full.store(now, Ordering::Relaxed);
+        }
+    }
+
+    /// Son son repart : rien n'y manque depuis avant.
+    fn hush(&self, now: i64) {
+        for a in [&self.quiet, &self.sides[0], &self.sides[1], &self.fair] {
+            a.store(now, Ordering::Relaxed);
+        }
+        self.hot.1.store(0, Ordering::Relaxed);
+    }
+
+    /// Le niveau d'une alarme de niveau : la crête (dBFS), la sonie (LUFS).
+    pub fn level(&self, t: Trouble) -> Option<f32> {
+        match t {
+            Trouble::Hot => Some(*self.peak.read().unwrap()),
+            Trouble::Loud => *self.minute.read().unwrap(),
+            _ => None,
         }
     }
 
@@ -207,8 +257,23 @@ impl Feed {
         } else if video && past(&self.still, max.frozen) && (max.black == 0 || now - since(&self.lit) < 1000) {
             l.push((Trouble::Frozen, since(&self.still)));
         }
-        if audio && past(&self.quiet, max.silent) {
+        if !audio {
+            return l;
+        }
+        if past(&self.quiet, max.silent) {
             l.push((Trouble::Silent, since(&self.quiet)));
+        }
+        // Une voie manque tant que l'autre s'entend ; toutes deux muettes, c'est un silence.
+        for (t, one, other) in [(Trouble::Left, 0, 1), (Trouble::Right, 1, 0)] {
+            if past(&self.sides[one], max.side) && now - since(&self.sides[other]) < SILENCE {
+                l.push((t, since(&self.sides[one])));
+            }
+        }
+        if max.hot > 0 && now - since(&self.hot.1) < HOLD {
+            l.push((Trouble::Hot, since(&self.hot.0)));
+        }
+        if past(&self.fair, max.loud.min(1) * HOLD as u32) {
+            l.push((Trouble::Loud, since(&self.fair)));
         }
         l
     }
@@ -358,7 +423,7 @@ fn read(app: &App, f: &Feed) {
             // Le signal revient : ni noir, ni figé, ni muet depuis avant sa perte.
             f.still.store(now, Ordering::Relaxed);
             f.lit.store(now, Ordering::Relaxed);
-            f.quiet.store(now, Ordering::Relaxed);
+            f.hush(now);
         }
         if frames.is_multiple_of(4) {
             if moved(&mut look, &made[0]) {
@@ -474,11 +539,31 @@ pub fn scale_of(peak: f32) -> f32 {
 struct Loud {
     z: [[f64; 4]; 2],
     blocks: VecDeque<f64>,
+    /// La dernière minute, par morceaux de 400 ms ; celui en cours.
+    minute: VecDeque<f64>,
+    part: (f64, u32),
+}
+
+fn lufs_of(mean: f64) -> f32 {
+    (-0.691 + 10.0 * mean.log10()) as f32
 }
 
 impl Loud {
     fn new() -> Loud {
-        Loud { z: [[0.0; 4]; 2], blocks: VecDeque::new() }
+        Loud { z: [[0.0; 4]; 2], blocks: VecDeque::new(), minute: VecDeque::new(), part: (0.0, 0) }
+    }
+
+    /// La sonie de la dernière minute, sans ses silences (les deux seuils de BS.1770) ; rien tant
+    /// que la minute n'est pas passée, ou quand elle est surtout muette.
+    fn minute(&self) -> Option<f32> {
+        const PARTS: usize = 150;
+        let mean = |l: &[f64]| l.iter().sum::<f64>() / l.len().max(1) as f64;
+        let loud: Vec<f64> = self.minute.iter().copied().filter(|v| *v > 1.17e-7).collect();
+        if self.minute.len() < PARTS || loud.len() < PARTS / 2 {
+            return None;
+        }
+        let floor = mean(&loud) / 10.0;
+        Some(lufs_of(mean(&loud.into_iter().filter(|v| *v > floor).collect::<Vec<_>>())))
     }
 
     /// Un bloc entrelacé à 48 kHz.
@@ -501,11 +586,19 @@ impl Loud {
             }
         }
         self.blocks.push_back(sum / BLOCK as f64);
+        self.part = (self.part.0 + sum / BLOCK as f64, self.part.1 + 1);
+        if self.part.1 == 20 {
+            self.minute.push_back(self.part.0 / 20.0);
+            self.part = (0.0, 0);
+            if self.minute.len() > 150 {
+                self.minute.pop_front();
+            }
+        }
         while self.blocks.len() > 150 {
             self.blocks.pop_front();
         }
         let mean = self.blocks.iter().sum::<f64>() / self.blocks.len() as f64;
-        (mean > 1e-7).then(|| (-0.691 + 10.0 * mean.log10()) as f32)
+        (mean > 1e-7).then(|| lufs_of(mean))
     }
 }
 
@@ -514,6 +607,8 @@ struct Ears {
     readers: Vec<Option<AudioReader>>,
     tried: Instant,
     loud: Loud,
+    /// Quand les derniers blocs trop forts sont passés.
+    over: VecDeque<i64>,
     /// Des blocs manqués d'affilée.
     missed: u32,
 }
@@ -536,6 +631,7 @@ pub fn listen(app: &App) {
         // Au plus cinq blocs de rattrapage.
         let from = if last == 0 || tick < last { tick } else { (last + 1).max(tick.saturating_sub(4)) };
         last = tick;
+        let config = app.config();
         let feeds: Vec<Arc<Feed>> =
             app.feeds.all().into_iter().filter(|f| f.shown() || f.sound.receiver_count() > 0).collect();
         ears.retain(|id, (f, _)| feeds.iter().any(|x| x.id == *id && Arc::ptr_eq(x, f)));
@@ -545,7 +641,13 @@ pub fn listen(app: &App) {
                 let old = Instant::now().checked_sub(Duration::from_secs(5)).unwrap_or_else(Instant::now);
                 (
                     f.clone(),
-                    Ears { readers: flows.iter().map(|_| None).collect(), tried: old, loud: Loud::new(), missed: 0 },
+                    Ears {
+                        readers: flows.iter().map(|_| None).collect(),
+                        tried: old,
+                        loud: Loud::new(),
+                        over: VecDeque::new(),
+                        missed: 0,
+                    },
                 )
             });
             if e.readers.iter().any(Option::is_none) && e.tried.elapsed() > Duration::from_millis(700) {
@@ -554,6 +656,7 @@ pub fn listen(app: &App) {
                     *r = flow_uuid(name).filter(|id| mxl.is_active(*id)).and_then(|id| mxl.audio_reader(id).ok());
                 }
             }
+            let limits = config.alarms.of(&f.source.read().unwrap().key, true);
             for t in from..=tick {
                 // Un bloc de plus que l'image : le son s'écrit par paquets.
                 let start = (t * BLOCK).saturating_sub(f.delay_samples() + 2 * BLOCK);
@@ -578,6 +681,7 @@ pub fn listen(app: &App) {
                 }
                 let lufs = e.loud.push(&buf, n);
                 hear(&f, &all, lufs);
+                judge(&f, &all, &limits, e);
                 if f.sound.receiver_count() > 0 {
                     let s16 = |v: f32| (v.clamp(-1.0, 1.0) * 32767.0) as i16;
                     let l = match n {
@@ -591,10 +695,46 @@ pub fn listen(app: &App) {
             if e.missed > 50 {
                 // L'écrivain est parti, ou a recréé son flux : rouvert.
                 e.missed = 0;
+                e.loud = Loud::new();
                 e.readers.iter_mut().for_each(|r| *r = None);
             }
         }
     }
+}
+
+/// Ce qui manque ou dépasse dans les deux premiers canaux d'un bloc.
+fn judge(f: &Feed, all: &[Vec<f32>], max: &Limits, e: &mut Ears) {
+    let now = now_ms();
+    let peaks: Vec<f32> = all.iter().take(2).map(|s| s.iter().fold(0f32, |m, x| m.max(x.abs()))).collect();
+    let since = |a: &AtomicI64| a.load(Ordering::Relaxed);
+    // Un seul canal : ni gauche ni droite. Le son revient d'un silence : les deux repartent.
+    let heard = peaks.iter().any(|p| *p > 1e-3);
+    let back = heard && f.sides.iter().all(|s| now - since(s) > SILENCE);
+    for (c, s) in f.sides.iter().enumerate() {
+        if peaks.len() < 2 || back || peaks[c] > 1e-3 {
+            s.store(now, Ordering::Relaxed);
+        }
+    }
+    let top = peaks.iter().fold(0f32, |m, p| m.max(*p));
+    let db = 20.0 * top.max(1e-6).log10();
+    if max.hot > 0 && db > -(max.hot as f32) {
+        // Trois blocs en une seconde : une pointe seule, que le décodage peut ajouter, ne compte pas.
+        e.over.push_back(now);
+        e.over.retain(|t| now - t < 1000);
+        if e.over.len() >= 3 {
+            let mut peak = f.peak.write().unwrap();
+            if now - f.hot.1.swap(now, Ordering::Relaxed) > HOLD {
+                f.hot.0.store(now, Ordering::Relaxed);
+                *peak = db;
+            }
+            *peak = peak.max(db);
+        }
+    }
+    let minute = e.loud.minute();
+    if max.loud == 0 || minute.is_none_or(|v| (v - TARGET).abs() <= max.loud as f32) {
+        f.fair.store(now, Ordering::Relaxed);
+    }
+    *f.minute.write().unwrap() = minute;
 }
 
 /// Les crêtes d'un bloc, et depuis quand rien ne s'entend.
@@ -687,5 +827,55 @@ mod tests {
         assert!(!dark(&half));
         p.levels[2].iter_mut().for_each(|v| *v ^= 64);
         assert!(moved(&mut look, &p));
+    }
+
+    #[test]
+    fn a_missing_side_and_a_level_too_high() {
+        let f = Feed::new("s", Source { key: "k".into(), audio: vec!["a".into()], ..Source::default() });
+        let max = Limits { side: 10, hot: 1, loud: 2, ..crate::model::Rules::default().of("k", true) };
+        let mut e =
+            Ears { readers: vec![], tried: Instant::now(), loud: Loud::new(), over: VecDeque::new(), missed: 0 };
+        let tone = |v: f32| (0..BLOCK).map(|i| v * (i as f32 * 0.13).sin()).collect::<Vec<f32>>();
+        let sounds = |l: f32, r: f32| vec![tone(l), tone(r)];
+        let what = |f: &Feed| f.troubles(&max).into_iter().map(|t| t.0).collect::<Vec<_>>();
+        f.show(false);
+        judge(&f, &sounds(0.5, 0.5), &max, &mut e);
+        std::thread::sleep(Duration::from_millis(30));
+        judge(&f, &sounds(0.5, 0.0), &max, &mut e);
+        assert_eq!(what(&f), [Trouble::Right]);
+        judge(&f, &[tone(0.5)], &max, &mut e);
+        assert!(what(&f).is_empty(), "one channel only: no side");
+        judge(&f, &sounds(0.98, 0.98), &max, &mut e);
+        assert!(what(&f).is_empty(), "one block alone");
+        for _ in 0..3 {
+            judge(&f, &sounds(0.98, 0.98), &max, &mut e);
+        }
+        assert_eq!(what(&f), [Trouble::Hot]);
+        assert!((f.level(Trouble::Hot).unwrap() + 0.18).abs() < 0.05);
+    }
+
+    #[test]
+    fn the_loudness_of_a_minute() {
+        let mut l = Loud::new();
+        let tone: Vec<f32> =
+            (0..2 * BLOCK as usize).map(|i| 0.1 * ((i / 2) as f32 * std::f32::consts::TAU / 48.0).sin()).collect();
+        let quiet = vec![0f32; 2 * BLOCK as usize];
+        for _ in 0..2000 {
+            l.push(&tone, 2);
+        }
+        assert_eq!(l.minute(), None, "not a minute yet");
+        for _ in 0..1000 {
+            l.push(&tone, 2);
+        }
+        let v = l.minute().unwrap();
+        assert!((v + 20.0).abs() < 0.3, "1 kHz at -20 dBFS on both sides: {v}");
+        for _ in 0..1000 {
+            l.push(&quiet, 2);
+        }
+        assert!((l.minute().unwrap() - v).abs() < 0.3, "silences do not count");
+        for _ in 0..1000 {
+            l.push(&quiet, 2);
+        }
+        assert_eq!(l.minute(), None);
     }
 }

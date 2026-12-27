@@ -131,6 +131,11 @@ impl Core {
             .unwrap_or_default())
     }
 
+    /// Toutes les destinations qui envoient un écran, avec leur état.
+    pub fn sent(&self) -> Result<Vec<Value>, String> {
+        Ok(self.get(&format!("/api/apps/{}/sent", app_id()))?["destinations"].as_array().cloned().unwrap_or_default())
+    }
+
     /// Envoie un flux de Multiview vers une destination.
     pub fn start(&self, dest: &str, flow: &str) -> Result<(), String> {
         self.post(&format!("/api/apps/{}/destinations/{}/start", app_id(), segment(dest)), &json!({ "source": flow }))

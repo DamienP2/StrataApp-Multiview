@@ -69,6 +69,7 @@ pub struct Cache {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Icon {
     Alert,
+    Check,
 }
 
 impl Cache {
@@ -139,6 +140,7 @@ impl Cache {
                     [12.0, 9.0, 12.0, 13.0],
                     [12.0, 16.6, 12.01, 16.6],
                 ],
+                Icon::Check => &[[4.0, 12.0, 9.0, 17.0], [9.0, 17.0, 20.0, 6.0]],
             };
             let k = size as f32 / 24.0;
             let l: Vec<([f32; 4], f32)> = l.iter().map(|s| (s.map(|v| v * k), k)).collect();

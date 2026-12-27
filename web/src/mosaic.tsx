@@ -1,7 +1,7 @@
 // L'écran dans l'éditeur : les mêmes mesures que l'image composée (`src/compose.rs`).
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
-import { Image, Plus, TriangleAlert } from 'lucide-react';
-import { useLive, useSource, useView, type Rundown } from './live';
+import { Check, Image, Plus, TriangleAlert } from 'lucide-react';
+import { useLive, useSource, useView, type Alarm, type Rundown } from './live';
 import { look, type Item, type Opt } from './model';
 import { hms, seconds, span } from './util';
 
@@ -22,15 +22,19 @@ function Vu({ n, id }: { n: number; id?: string }) {
   return <span className="mvu" style={{ gap: n > 4 ? 2 : n > 2 ? 3 : 4 }}>{Array.from({ length: n }, (_, c) => <i key={c} style={{ '--v': (lv[c] ?? 0) / 100 } as CSSProperties}><b /></i>)}</span>;
 }
 
-export const SAID = { lost: 'Pas de signal', black: 'Image noire', frozen: 'Image figée', silent: 'Silence' } as const;
+export const SAID = { lost: 'Pas de signal', black: 'Image noire', frozen: 'Image figée', silent: 'Silence', left: 'Voie gauche absente', right: 'Voie droite absente', hot: 'Trop fort', loud: 'Loudness' } as const;
 export const loud = (v: number) => v.toFixed(1).replace('-', '−').replace('.', ',');
+/** Une alarme, avec son niveau. */
+export const saying = (a: Alarm) => SAID[a.what] + (a.v === undefined ? '' : ` ${loud(a.v)} ${a.what === 'hot' ? 'dBFS' : 'LUFS'}`);
+/** Le programme passe quand même : en orange. */
+export const mild = (w: Alarm['what']) => w === 'frozen' || w === 'hot' || w === 'loud';
 /** La taille du bandeau du nom, l'écart autour d'une carte. */
 export const unit = (h: number) => Math.round(Math.max(27, Math.min(44, h * 0.095)));
 export const gap = (i: Item) => (i.x === 0 && i.y === 0 && ((i.w === 1920 && i.h === 1080) || (i.w === 1080 && i.h === 1920)) ? 0 : i.w <= 24 || i.h <= 24 ? 0 : 6);
 
 const two = (n: number) => String(n).padStart(2, '0');
 
-function Source({ i, base }: { i: Item; base: Partial<Opt> }) {
+function Source({ i, base, of }: { i: Item; base: Partial<Opt>; of?: Alarm }) {
   const s = useSource(i.s);
   const m = useLive((l) => (i.s ? l.src[i.s] : undefined));
   const now = useLive((l) => l.now);
@@ -41,7 +45,7 @@ function Source({ i, base }: { i: Item; base: Partial<Opt> }) {
   const least = 28 + 6 * n;
   const side = n && below ? Math.min(w / 2, Math.max(least, Math.min(Math.max(least, u * 2.2), w - ((h - u) * 16) / 9))) : 0;
   const t = m?.tally ?? '';
-  const bad = m?.bad[0];
+  const bad = of ? ([of.what, of.from] as const) : m?.bad[0];
   const lost = bad?.[0] === 'lost';
   const alarm = o.alarm ? bad : undefined;
   const place = o.name === 'sans' && alarm ? 'bas' : o.name;
@@ -59,7 +63,7 @@ function Source({ i, base }: { i: Item; base: Partial<Opt> }) {
       </div>
       {side > 0 && <div className="cg" style={{ [o.side === 'gauche' ? 'left' : 'right']: 0, width: side, bottom: u }}><span style={{ width: side * part }}><Vu n={n} id={s.id} /></span>{big && <span className="sc">{[0, 10, 20, 30, 40, 50].map((d) => <em key={d}>{d}</em>)}</span>}</div>}
       {place !== 'sans' && (
-        <div className={`umd ${place} ${alarm ? alarm[0] : o.tally === 'bandeau' ? t : ''}`} style={{ height: u, fontSize: u * 0.6 }}>
+        <div className={`umd ${place} ${alarm ? (mild(alarm[0]) ? 'mild' : 'lost') : o.tally === 'bandeau' ? t : ''}`} style={{ height: u, fontSize: u * 0.6 }}>
           {t && o.tally === 'voyant' && <i className={`ondot ${t}`} />}<b>{o.label || s.name}</b>
           <small>{alarm ? <>{SAID[alarm[0]]}<span>{span(now - alarm[1])}</span></> : <>{lufs && <span>{lufs}</span>}{o.fmt && m?.f && <span>{m.f}</span>}</>}</small>
         </div>
@@ -115,7 +119,7 @@ function Air({ i }: { i: Item }) {
 
 function Clock({ i, f }: { i: Item; f: (a: number, b: number) => number }) {
   const now = useLive((s) => hms(s.now));
-  if (i.style !== 'cadran') return <div className="el"><b className="num" style={{ fontSize: f(0.62, 0.19) }}>{now}</b></div>;
+  if (i.style !== 'cadran') return <div className="el"><b className="num" style={{ fontSize: f(0.62, i.o.sec === false ? 0.3 : 0.19) }}>{i.o.sec === false ? now.slice(0, 5) : now}</b></div>;
   const [H, M, S] = now.split(':').map(Number);
   return (
     <div className="el">
@@ -129,27 +133,50 @@ function Clock({ i, f }: { i: Item; f: (a: number, b: number) => number }) {
   );
 }
 
-function Levels({ i, f }: { i: Item; f: (a: number, b: number) => number }) {
+function Levels({ i }: { i: Item }) {
   const lufs = useLive((s) => (i.s ? s.src[i.s]?.lufs : null));
-  return <div className="el vuel"><Vu n={8} id={i.s} /><b className="num" style={{ fontSize: f(0.2, 0.1) }}>{lufs == null ? '−∞' : loud(lufs)}<small style={{ fontSize: f(0.1, 0.05) }}>LUFS</small></b></div>;
+  const s = useSource(i.s);
+  const named = !!i.o.name && i.o.name !== 'sans', loudness = i.o.lufs !== 'non';
+  const g = gap(i), u = named ? unit(i.h) : 0, w = i.w - 2 * g, h = i.h - 2 * g - u, tall = i.h - u;
+  const f = (a: number, b: number) => Math.min(tall * a, i.w * b);
+  const small = Math.max(11, Math.min(20, tall * 0.055));
+  return (
+    <div className="el">
+      {named && <div className={`umd ${i.o.name === 'haut' ? 'haut' : ''}`} style={{ height: u, fontSize: unit(i.h) * 0.6, background: '#181c28' }}><b>{i.o.label || s?.name}</b></div>}
+      <div className="vuel" style={{ top: i.o.name === 'haut' ? u : 0, height: h, padding: `${h * 0.05 + (i.o.scale ? 4 : 0)}px ${w * 0.07}px`, gap: w * 0.07 }}>
+        <span className="lvl"><Vu n={+(i.o.vu ?? 8)} id={i.s} />{i.o.scale && <span className="sc" style={{ width: 5 + small * 1.24 }}>{[0, 10, 20, 30, 40, 50].map((d) => <em key={d} style={{ fontSize: small }}>{d}</em>)}</span>}</span>
+        {loudness && <b className="num" style={{ fontSize: f(0.2, 0.1) }}>{lufs == null ? '−∞' : loud(lufs)}<small style={{ fontSize: f(0.1, 0.05) }}>LUFS</small></b>}
+      </div>
+    </div>
+  );
 }
 
 function Alarms({ i }: { i: Item }) {
-  const l = useLive((s) => s.alarms).filter((a) => !a.to);
+  const l = useLive((s) => s.alarms).filter((a) => !a.to && (i.o.seen !== false || !a.ack));
   const now = useLive((s) => s.now);
   const z = Math.min(i.w / 640, i.h / 120), h = i.h - 2 * gap(i), rows = Math.max(1, Math.floor(h / (50 * z)));
-  return <div className="el suite al" style={{ fontSize: z }}>{l.slice(0, rows).map((a, k) => <div key={a.s + a.what} className={a.ack ? 'off' : a.what} style={{ top: ((k + 0.5) * h) / rows }}><TriangleAlert size={26 * z} /><b>{a.name}</b><span>{SAID[a.what]}</span><small className="num">{span(now - a.from)}</small></div>)}</div>;
+  return <div className="el suite al" style={{ fontSize: z }}>{l.slice(0, rows).map((a, k) => <div key={a.s + a.what} className={a.ack ? 'off' : mild(a.what) ? 'mild' : ''} style={{ top: ((k + 0.5) * h) / rows }}><TriangleAlert size={26 * z} /><b>{a.name}</b><span>{SAID[a.what]}</span><small className="num">{span(now - a.from)}</small></div>)}</div>;
+}
+
+/** La source en alarme : comme `Alarms::turn` (`src/alarms.rs`). */
+function Bad({ i, base }: { i: Item; base: Partial<Opt> }) {
+  const l = useLive((s) => s.alarms).filter((a, k, all) => !a.to && !a.ack && all.findIndex((b) => !b.to && !b.ack && b.s === a.s) === k);
+  const n = i.style === 'last' ? Math.min(1, l.length) : l.length;
+  const k = useLive((s) => (n ? Math.floor(Math.max(0, s.now - l[0].at) / 5000) % n : 0));
+  if (!n) return i.s ? <Source i={i} base={base} /> : <div className="el"><Check size={Math.min(90, i.h / 3)} color="#2fbf71" /></div>;
+  return <><Source i={{ ...i, s: l[k].s }} base={base} of={l[k]} />{n > 1 && <span className="bad-n" style={{ top: 18 + (look(i, base).name === 'haut' ? unit(i.h) : 0) }}>{Array.from({ length: Math.min(12, n) }, (_, d) => <i key={d} className={d === Math.min(k, 11) ? 'on' : ''} />)}</span>}</>;
 }
 
 function Body({ i, base, name }: { i: Item; base: Partial<Opt>; name: string }) {
   const f = (a: number, b: number) => Math.min(i.h * a, i.w * b);
   if (i.k === 'src') return <Source i={i} base={base} />;
+  if (i.k === 'bad') return <Bad i={i} base={base} />;
   if (i.k === 'clock') return <Clock i={i} f={f} />;
   if (i.k === 'chrono') return <Chrono i={i} f={f} />;
   if (i.k === 'air') return <Air i={i} />;
-  if (i.k === 'text') return <div className="el"><b style={{ fontSize: f(0.5, 0.12) }}>{i.text || name}</b></div>;
-  if (i.k === 'logo') return <div className="el none">{i.img ? <img src={`/api/images/${i.img}`} alt="" draggable={false} /> : <Image size={Math.min(i.w, i.h) * 0.5} />}</div>;
-  if (i.k === 'vu') return <Levels i={i} f={f} />;
+  if (i.k === 'text') return <div className="el"><b className="txt" style={{ fontSize: Math.min(i.h * 0.86, f(0.5, 0.12) * { petite: 0.6, moyenne: 1, grande: 1.5 }[i.o.size ?? 'moyenne']), textAlign: ({ gauche: 'left', centre: 'center', droite: 'right' } as const)[i.o.align ?? 'centre'] }}>{i.text || name}</b></div>;
+  if (i.k === 'logo') return <div className="el none">{i.img ? <img src={`/api/images/${i.img}`} alt="" draggable={false} style={{ objectFit: i.o.crop === 'remplir' ? 'cover' : 'contain' }} /> : <Image size={Math.min(i.w, i.h) * 0.5} />}</div>;
+  if (i.k === 'vu') return <Levels i={i} />;
   return <Alarms i={i} />;
 }
 

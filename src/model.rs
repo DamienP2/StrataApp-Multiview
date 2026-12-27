@@ -41,6 +41,19 @@ pub struct Opt {
     pub crop: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Niveaux : l'échelle en dB. Horloge : les secondes (d'office). Alarmes : celles déjà vues
+    /// aussi (d'office).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scale: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sec: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seen: Option<bool>,
+    /// Texte : `gauche`, `centre`, `droite` ; `petite`, `moyenne`, `grande`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub align: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
 }
 
 /// L'habillage complet d'une source.
@@ -87,6 +100,8 @@ impl Opt {
             && one(&self.lufs, &["antenne", "oui", "non"])
             && one(&self.side, &["gauche", "droite"])
             && one(&self.crop, &["entiere", "remplir"])
+            && one(&self.align, &["gauche", "centre", "droite"])
+            && one(&self.size, &["petite", "moyenne", "grande"])
             && self.label.as_ref().is_none_or(|l| l.chars().count() <= 60)
     }
 }
@@ -96,9 +111,9 @@ impl Opt {
 #[serde(default, deny_unknown_fields)]
 pub struct Item {
     pub id: String,
-    /// `src`, `clock`, `chrono`, `air`, `text`, `logo`, `vu`, `alarms`.
+    /// `src`, `clock`, `chrono`, `air`, `text`, `logo`, `vu`, `alarms`, `bad` (la source en alarme).
     pub k: String,
-    /// La source (l'id de l'entrée que le Routage a créée).
+    /// La source (l'id de l'entrée que le Routage a créée) ; de `bad` : celle montrée sans alarme.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub s: Option<String>,
     pub x: i32,
@@ -108,7 +123,7 @@ pub struct Item {
     pub o: Opt,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
-    /// Horloge : `num`, `cadran`.
+    /// Horloge : `num`, `cadran`. Source en alarme : `tour`, `last` (la dernière seulement).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub style: Option<String>,
     /// Compte à rebours : jusqu'à la fin du conducteur Air (`fin`), une heure (`h`), une durée (`d`).
@@ -122,7 +137,7 @@ pub struct Item {
     pub img: Option<String>,
 }
 
-pub const KINDS: [&str; 8] = ["src", "clock", "chrono", "air", "text", "logo", "vu", "alarms"];
+pub const KINDS: [&str; 9] = ["src", "clock", "chrono", "air", "text", "logo", "vu", "alarms", "bad"];
 
 /// Ce qui est à l'écran, du fond au premier plan.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -281,6 +296,15 @@ pub struct Rule {
     pub frozen: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub silent: Option<u32>,
+    /// La gauche ou la droite muette, l'autre non.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub side: Option<u32>,
+    /// Trop fort : au-dessus de −`hot` dBFS (0 : jamais).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hot: Option<u32>,
+    /// La sonie d'une minute à plus de `loud` LU de −23 LUFS (0 : jamais).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loud: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub send: Option<bool>,
 }
@@ -288,7 +312,10 @@ pub struct Rule {
 impl Rule {
     pub fn check(&self) -> bool {
         let ok = |v: Option<u32>| v.is_none_or(|v| v == 0 || (1000..=3_600_000).contains(&v));
-        ok(self.lost) && ok(self.black) && ok(self.frozen) && ok(self.silent)
+        let few = |v: Option<u32>| v.is_none_or(|v| v <= 30);
+        [self.lost, self.black, self.frozen, self.silent, self.side].into_iter().all(ok)
+            && few(self.hot)
+            && few(self.loud)
     }
 }
 
@@ -299,6 +326,9 @@ pub struct Limits {
     pub black: u32,
     pub frozen: u32,
     pub silent: u32,
+    pub side: u32,
+    pub hot: u32,
+    pub loud: u32,
     pub send: bool,
 }
 
@@ -326,6 +356,9 @@ impl Rules {
             black: pick(mine.black, still, self.all.black, 3000),
             frozen: pick(mine.frozen, still, self.all.frozen, 10_000),
             silent: pick(mine.silent, still, self.all.silent, 20_000),
+            side: pick(mine.side, still, self.all.side, 30_000),
+            hot: pick(mine.hot, still, self.all.hot, 1),
+            loud: pick(mine.loud, still, self.all.loud, 0),
             send: mine.send.or(self.all.send).unwrap_or(true),
         }
     }
@@ -410,6 +443,7 @@ mod tests {
         let mut r = Rules::default();
         let cam = r.of("2110in/cam", true);
         assert_eq!((cam.lost, cam.black, cam.frozen, cam.silent, cam.send), (1500, 3000, 10_000, 20_000, true));
+        assert_eq!((cam.side, cam.hot, cam.loud, r.of("pattern/x", true).hot), (30_000, 1, 0, 0));
         assert_eq!((r.of("plugin/air/a", true).lost, r.of("pattern/x", true).black), (0, 0));
         assert_eq!(r.of("pattern/x", true).lost, 1500);
         r.all.black = Some(5000);
@@ -420,6 +454,9 @@ mod tests {
         assert_eq!(r.of("2110in/cam", true).black, 5000);
         assert!(
             Rule { lost: Some(0), ..Rule::default() }.check() && !Rule { lost: Some(20), ..Rule::default() }.check()
+        );
+        assert!(
+            Rule { hot: Some(3), ..Rule::default() }.check() && !Rule { hot: Some(300), ..Rule::default() }.check()
         );
     }
 

@@ -7,12 +7,16 @@ import type { Screen, Src } from './model';
 export interface Alarm {
   s: string;
   name: string;
-  what: 'lost' | 'black' | 'frozen' | 'silent';
+  what: 'lost' | 'black' | 'frozen' | 'silent' | 'left' | 'right' | 'hot' | 'loud';
   from: number;
   to: number;
   ack: boolean;
   /** Qui l'a vue. */
   by: string;
+  /** Le pire niveau (dBFS, LUFS). */
+  v?: number;
+  /** Quand elle est venue. */
+  at: number;
 }
 export type Tally = 'pgm' | 'pvw';
 export interface Moving {

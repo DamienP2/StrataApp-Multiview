@@ -1,15 +1,15 @@
 // L'éditeur : les sources et les éléments à poser, l'écran, les réglages de ce qui est choisi.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignStartHorizontal, AlignStartVertical, ArrowDownToLine, ArrowUpToLine, AudioLines, Clock, Copy, Grid3x3, Hourglass, Image, ListVideo, Lock, Magnet, Redo2, Search, Trash2, TriangleAlert, Type, Undo2, type LucideIcon } from 'lucide-react';
+import { AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignStartHorizontal, AlignStartVertical, ArrowDownToLine, ArrowUpToLine, AudioLines, Clock, Copy, Grid3x3, Hourglass, Image, ListVideo, Lock, Magnet, Redo2, Search, Siren, SquarePlus, Trash2, TriangleAlert, Type, Undo2, type LucideIcon } from 'lucide-react';
 import { Dropdown, Switch } from '@strata/ui';
 import { report } from './api';
 import { useLive } from './live';
 import { Mini } from './mini';
-import { apply, follows, formats, look, OUTPUTS, sizeOf, uid, type Item, type Kind, type Opt } from './model';
+import { apply, follows, formats, look, OUTPUTS, sizeOf, uid, type Item, type Kind, type Opt, shows } from './model';
 import { Fit, Mosaic, Picture } from './mosaic';
 import { seconds } from './util';
 
-export const ELS: [Kind, string, LucideIcon, number, number][] = [['clock', 'Horloge', Clock, 480, 150], ['chrono', 'Compte à rebours', Hourglass, 480, 150], ['air', 'Conducteur Air', ListVideo, 960, 180], ['vu', 'Niveaux', AudioLines, 320, 270], ['alarms', 'Alarmes', TriangleAlert, 480, 270], ['text', 'Texte', Type, 480, 120], ['logo', 'Image', Image, 240, 160]];
+export const ELS: [Kind, string, LucideIcon, number, number][] = [['src', 'Libre', SquarePlus, 480, 270], ['clock', 'Horloge', Clock, 480, 150], ['chrono', 'Compte à rebours', Hourglass, 480, 150], ['air', 'Conducteur Air', ListVideo, 960, 180], ['vu', 'Niveaux', AudioLines, 320, 270], ['alarms', 'Alarmes', TriangleAlert, 480, 270], ['bad', 'Source en alarme', Siren, 960, 540], ['text', 'Texte', Type, 480, 120], ['logo', 'Image', Image, 240, 160]];
 type Box = { x: number; y: number; w: number; h: number };
 const places = (f: ReturnType<typeof formats>[number]) => [...f.s.map(([x, y, w, h]) => ({ k: 'src' as Kind, x, y, w, h })), ...(f.e ?? []).map(([k, [x, y, w, h]]) => ({ k, x, y, w, h }))];
 export { places };
@@ -37,6 +37,8 @@ async function upload(file: File): Promise<string> {
   return (await res.json()).id;
 }
 
+const WITH: ['oui' | 'non', string][] = [['oui', 'Avec'], ['non', 'Sans']];
+
 export function Editor({ draft, set, head, link }: { draft: Draft; set: (d: Draft) => void; head: React.ReactNode; link?: () => void }) {
   const { items, base, format, name } = draft;
   const [W, H] = sizeOf(format);
@@ -53,7 +55,12 @@ export function Editor({ draft, set, head, link }: { draft: Draft; set: (d: Draf
   const one = sel.length === 1 ? items.find((i) => i.id === sel[0]) : undefined;
   const edit = (p: Partial<Item>) => put(items.map((i) => (sel.includes(i.id) ? { ...i, ...p } : i)));
   const setO = (p: Partial<Opt>) => (sel.length ? put(items.map((i) => (sel.includes(i.id) ? { ...i, o: { ...i.o, ...p } } : i))) : (keep(), setBase({ ...base, ...p })));
-  const del = () => { put(items.filter((i) => !sel.includes(i.id))); setSel([]); };
+  // Une source ôtée laisse sa place libre ; une place libre s'en va.
+  const del = () => {
+    const held = items.filter((i) => sel.includes(i.id) && i.k === 'src' && src(i.s)).map((i) => i.id);
+    put(items.filter((i) => !sel.includes(i.id) || held.includes(i.id)).map((i) => (held.includes(i.id) ? { ...i, s: undefined } : i)));
+    setSel(held);
+  };
 
   const drag = (e: React.PointerEvent, id: string, dir: string, k: number) => {
     e.preventDefault(); e.stopPropagation();
@@ -69,7 +76,7 @@ export function Editor({ draft, set, head, link }: { draft: Draft; set: (d: Draf
       if (!dir) { b.x += dx; b.y += dy; dx += near([b.x, b.x + b.w, b.x + b.w / 2], lx); dy += near([b.y, b.y + b.h, b.y + b.h / 2], ly); b = { ...b, x: me.x + dx, y: me.y + dy }; }
       else {
         let l = b.x, t = b.y, r = b.x + b.w, d = b.y + b.h; if (dir.includes('w')) { l += dx; l += near([l], lx); } if (dir.includes('e')) { r += dx; r += near([r], lx); } if (dir.includes('n')) { t += dy; t += near([t], ly); } if (dir.includes('s')) { d += dy; d += near([d], ly); }
-        const a = me.w / me.h; if (ratio && me.k === 'src' && dir.length === 2) { const h = (r - l) / a; if (dir.includes('n')) t = d - h; else d = t + h; }
+        const a = me.w / me.h; if (ratio && shows(me) && dir.length === 2) { const h = (r - l) / a; if (dir.includes('n')) t = d - h; else d = t + h; }
         b = { x: Math.min(l, r - 60), y: Math.min(t, d - 40), w: Math.max(60, r - l), h: Math.max(40, d - t) };
       }
       const R = Math.round, seen = (v: number[], l: number[]) => [...new Set(l.filter((a) => v.some((c) => Math.abs(c - a) < 0.6)))]; setGuides({ x: seen([b.x, b.x + b.w, b.x + b.w / 2], lx), y: seen([b.y, b.y + b.h, b.y + b.h / 2], ly) });
@@ -88,7 +95,7 @@ export function Editor({ draft, set, head, link }: { draft: Draft; set: (d: Draf
   const add = (i: Item) => { put([...items, { ...i, x: Math.round(i.x), y: Math.round(i.y) }]); setSel([i.id]); };
   const align = (a: string) => { const l = items.filter((i) => sel.includes(i.id)); if (!l.length) return; const B = l.length > 1 ? [Math.min(...l.map((i) => i.x)), Math.min(...l.map((i) => i.y)), Math.max(...l.map((i) => i.x + i.w)), Math.max(...l.map((i) => i.y + i.h))] : [0, 0, W, H]; put(items.map((i) => !sel.includes(i.id) ? i : a === 'l' ? { ...i, x: B[0] } : a === 'r' ? { ...i, x: B[2] - i.w } : a === 'c' ? { ...i, x: Math.round((B[0] + B[2] - i.w) / 2) } : a === 't' ? { ...i, y: B[1] } : a === 'b' ? { ...i, y: B[3] - i.h } : { ...i, y: Math.round((B[1] + B[3] - i.h) / 2) })); };
   const order = (up: boolean) => { const a = items.filter((i) => sel.includes(i.id)), b = items.filter((i) => !sel.includes(i.id)); put(up ? [...b, ...a] : [...a, ...b]); };
-  const used = new Set(items.map((i) => i.s)), o = one ? look(one, base) : look({ o: {} } as Item, base), isSrc = !one || one.k === 'src', s = src(one?.s);
+  const used = new Set(items.map((i) => i.s)), o = one ? look(one, base) : look({ o: {} } as Item, base), isSrc = !one || shows(one), s = src(one?.s);
   // Un moniteur vertical n'a pas les mêmes places : on repart d'un format tout prêt.
   const reformat = (f: string) => {
     keep();
@@ -124,17 +131,25 @@ export function Editor({ draft, set, head, link }: { draft: Draft; set: (d: Draf
       </section>
       <aside className="insp">
         <h3>{!sel.length ? 'Écran' : sel.length > 1 ? `${sel.length} éléments` : one && (one.k === 'src' ? s?.name ?? 'Libre' : ELS.find((e) => e[0] === one.k)![1])}</h3>
-        {one?.k === 'src' && <div className="ed"><span>Source</span><Dropdown value={one.s ?? ''} placeholder="Libre" options={sources.map((x) => ({ value: x.id, label: x.name, detail: x.kind }))} onChange={(v) => edit({ s: v })} /><span>Nom affiché</span><input className="inp" placeholder={s?.name} value={one.o.label ?? ''} onChange={(e) => setO({ label: e.target.value })} /></div>}
-        {one && one.k !== 'src' && one.k !== 'alarms' && <div className="ed">
-          {one.k === 'clock' && <><span>Style</span><Seg v={one.style ?? 'num'} o={[['num', 'Numérique'], ['cadran', 'Cadran']]} on={(v) => edit({ style: v })} /></>}
+        {one?.k === 'src' && <div className="ed"><span>Source</span><Dropdown value={one.s ?? ''} options={[{ value: '', label: 'Libre' }, ...sources.map((x) => ({ value: x.id, label: x.name, detail: x.kind }))]} onChange={(v) => edit({ s: v || undefined })} /><span>Nom affiché</span><input className="inp" placeholder={s?.name} value={one.o.label ?? ''} onChange={(e) => setO({ label: e.target.value })} /></div>}
+        {one && one.k !== 'src' && <div className="ed">
+          {one.k === 'clock' && <><span>Style</span><Seg v={one.style ?? 'num'} o={[['num', 'Numérique'], ['cadran', 'Cadran']]} on={(v) => edit({ style: v })} />{one.style !== 'cadran' && <><span>Secondes</span><Seg v={one.o.sec === false ? 'non' : 'oui'} o={WITH} on={(v) => setO({ sec: v === 'oui' ? undefined : false })} /></>}</>}
+          {one.k === 'alarms' && <><span>Déjà vues</span><Seg v={one.o.seen === false ? 'non' : 'oui'} o={[['oui', 'Montrées'], ['non', 'Cachées']]} on={(v) => setO({ seen: v === 'oui' ? undefined : false })} /></>}
           {(one.k === 'text' || one.k === 'chrono') && <><span>Texte</span><input className="inp" maxLength={120} placeholder={one.k === 'text' ? name : 'FIN'} value={one.text ?? ''} onChange={(e) => edit({ text: e.target.value })} /></>}
+          {one.k === 'text' && <><span>Alignement</span><Seg v={one.o.align ?? 'centre'} o={[['gauche', 'Gauche'], ['centre', 'Centre'], ['droite', 'Droite']]} on={(v) => setO({ align: v })} /><span>Taille</span><Seg v={one.o.size ?? 'moyenne'} o={[['petite', 'Petite'], ['moyenne', 'Moyenne'], ['grande', 'Grande']]} on={(v) => setO({ size: v })} /></>}
           {one.k === 'chrono' && <><span>Jusqu’à</span><Dropdown value={one.until ?? 'fin'} options={[{ value: 'fin', label: 'Fin du conducteur Air' }, { value: 'h', label: 'Une heure' }, { value: 'd', label: 'Une durée' }]} onChange={(v) => edit({ until: v, at: v === 'h' ? '20:00' : v === 'd' ? '10:00' : undefined })} /></>}
           {one.k === 'chrono' && (one.until === 'h' || one.until === 'd') && <><span>{one.until === 'h' ? 'Heure' : 'Durée'}</span><input className={`inp${seconds(one.at ?? '', one.until === 'h') === null ? ' bad' : ''}`} value={one.at ?? ''} onChange={(e) => edit({ at: e.target.value })} /></>}
           {(one.k === 'air' || (one.k === 'chrono' && (one.until ?? 'fin') === 'fin')) && <><span>Player</span><Dropdown value={one.s ?? ''} options={[{ value: '', label: 'Le premier relié' }, ...players.map((x) => ({ value: x.id, label: x.name }))]} onChange={(v) => edit({ s: v || undefined })} /></>}
-          {one.k === 'vu' && <><span>Source</span><Dropdown value={one.s ?? ''} placeholder="Libre" options={sources.map((x) => ({ value: x.id, label: x.name, detail: x.kind }))} onChange={(v) => edit({ s: v })} /></>}
-          {one.k === 'logo' && <><span>Image</span><button type="button" className="btn" onClick={() => file.current?.click()}>Choisir</button></>}
+          {one.k === 'vu' && <><span>Source</span><Dropdown value={one.s ?? ''} placeholder="Libre" options={sources.map((x) => ({ value: x.id, label: x.name, detail: x.kind }))} onChange={(v) => edit({ s: v })} />
+            <span>Nom</span><Seg v={one.o.name === 'haut' || one.o.name === 'bas' ? one.o.name : 'sans'} o={[['bas', 'Bas'], ['haut', 'Haut'], ['sans', 'Sans']]} on={(v) => setO({ name: v })} />
+            {(one.o.name === 'haut' || one.o.name === 'bas') && <><span>Nom affiché</span><input className="inp" maxLength={60} placeholder={s?.name} value={one.o.label ?? ''} onChange={(e) => setO({ label: e.target.value })} /></>}
+            <span>Canaux</span><Seg v={one.o.vu ?? '8'} o={[['2', '2'], ['4', '4'], ['8', '8']]} on={(v) => setO({ vu: v })} />
+            <span>Échelle</span><Seg v={one.o.scale ? 'oui' : 'non'} o={WITH} on={(v) => setO({ scale: v === 'oui' })} />
+            <span>Loudness</span><Seg v={one.o.lufs === 'non' ? 'non' : 'oui'} o={WITH} on={(v) => setO({ lufs: v })} /></>}
+          {one.k === 'bad' && <><span>Plusieurs</span><Seg v={one.style ?? 'tour'} o={[['tour', 'Tour à tour'], ['last', 'La dernière']]} on={(v) => edit({ style: v })} /><span>Sans alarme</span><Dropdown value={one.s ?? ''} options={[{ value: '', label: 'Rien' }, ...sources.map((x) => ({ value: x.id, label: x.name, detail: x.kind }))]} onChange={(v) => edit({ s: v || undefined })} /></>}
+          {one.k === 'logo' && <><span>Image</span><button type="button" className="btn" onClick={() => file.current?.click()}>Choisir</button><span>Cadrage</span><Seg v={one.o.crop ?? 'entiere'} o={[['entiere', 'Entière'], ['remplir', 'Remplir']]} on={(v) => setO({ crop: v })} /></>}
         </div>}
-        {one && <><header>Place</header><div className="xy">{(['x', 'y', 'w', 'h'] as const).map((k) => <label key={k}><small>{{ x: 'X', y: 'Y', w: 'L', h: 'H' }[k]}</small><input className="inp" inputMode="numeric" value={one[k]} onChange={(e) => { const v = Math.max(k === 'w' || k === 'h' ? 1 : 0, Math.min(4000, Number(e.target.value.replace(/\D/g, '')))); edit(k === 'w' && ratio && one.k === 'src' ? { w: v, h: Math.round((v * one.h) / one.w) } : k === 'h' && ratio && one.k === 'src' ? { h: v, w: Math.round((v * one.w) / one.h) } : { [k]: v }); }} /></label>)}<button type="button" className={`tb${ratio ? ' on' : ''}`} title="Garder les proportions" onClick={() => setRatio(!ratio)}><Lock size={14} /></button></div></>}
+        {one && <><header>Place</header><div className="xy">{(['x', 'y', 'w', 'h'] as const).map((k) => <label key={k}><small>{{ x: 'X', y: 'Y', w: 'L', h: 'H' }[k]}</small><input className="inp" inputMode="numeric" value={one[k]} onChange={(e) => { const v = Math.max(k === 'w' || k === 'h' ? 1 : 0, Math.min(4000, Number(e.target.value.replace(/\D/g, '')))); edit(k === 'w' && ratio && shows(one) ? { w: v, h: Math.round((v * one.h) / one.w) } : k === 'h' && ratio && shows(one) ? { h: v, w: Math.round((v * one.w) / one.h) } : { [k]: v }); }} /></label>)}<button type="button" className={`tb${ratio ? ' on' : ''}`} title="Garder les proportions" onClick={() => setRatio(!ratio)}><Lock size={14} /></button></div></>}
         {!one && !sel.length && <div className="ed"><span>Nom</span><input className="inp" maxLength={60} value={name} onChange={(e) => set({ ...draft, name: e.target.value })} /><span>Format</span><Dropdown value={format} options={OUTPUTS} onChange={reformat} /><span>Son</span><Dropdown value={draft.sound ?? ''} options={[{ value: '', label: 'Sans' }, ...sources.map((x) => ({ value: x.id, label: x.name, detail: x.kind }))]} onChange={(v) => { keep(); set({ ...draft, sound: v || undefined }); }} /></div>}
         {isSrc && <><header>Habillage</header><div className="ed">
           <span>Nom</span><Seg v={o.name} o={[['dessous', 'Dessous'], ['bas', 'Bas'], ['haut', 'Haut'], ['sans', 'Sans']]} on={(v) => setO({ name: v })} />

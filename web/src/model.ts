@@ -1,10 +1,10 @@
 // Les écrans, leurs éléments, les formats tout prêts.
-export type Opt = { name: 'bas' | 'haut' | 'dessous' | 'sans'; tally: 'bandeau' | 'voyant' | 'cadre'; vu: '0' | '2' | '4' | '8'; side: 'gauche' | 'droite'; fmt: boolean; lufs: 'antenne' | 'oui' | 'non'; tc: boolean; safe: boolean; cross: boolean; alarm: boolean; crop: 'entiere' | 'remplir'; label?: string };
-export type Kind = 'src' | 'clock' | 'chrono' | 'air' | 'text' | 'logo' | 'vu' | 'alarms';
+export type Opt = { name: 'bas' | 'haut' | 'dessous' | 'sans'; tally: 'bandeau' | 'voyant' | 'cadre'; vu: '0' | '2' | '4' | '8'; side: 'gauche' | 'droite'; fmt: boolean; lufs: 'antenne' | 'oui' | 'non'; tc: boolean; safe: boolean; cross: boolean; alarm: boolean; crop: 'entiere' | 'remplir'; label?: string; scale?: boolean; sec?: boolean; seen?: boolean; align?: 'gauche' | 'centre' | 'droite'; size?: 'petite' | 'moyenne' | 'grande' };
+export type Kind = 'src' | 'clock' | 'chrono' | 'air' | 'text' | 'logo' | 'vu' | 'alarms' | 'bad';
 export interface Item {
   id: string;
   k: Kind;
-  /** La source (l'entrée que le Routage a créée). */
+  /** La source (l'entrée que le Routage a créée) ; de `bad` : celle montrée sans alarme. */
   s?: string;
   x: number;
   y: number;
@@ -12,6 +12,7 @@ export interface Item {
   h: number;
   o: Partial<Opt>;
   text?: string;
+  /** Horloge : `num`, `cadran`. Source en alarme : `tour`, `last`. */
   style?: string;
   /** Compte à rebours : `fin` (du conducteur Air), `h` une heure, `d` une durée. */
   until?: string;
@@ -54,6 +55,8 @@ export const OUTPUTS = [
   { value: '2160p50', label: '2160p50' },
   { value: '1080p50v', label: '1080p50 vertical' },
 ];
+/** Une source y est montrée, habillée. */
+export const shows = (i: Item) => i.k === 'src' || i.k === 'bad';
 /** La taille de l'écran composé : les places s'y comptent, quel que soit le format de sortie. */
 export const sizeOf = (format: string): [number, number] => (format.endsWith('v') ? [1080, 1920] : [1920, 1080]);
 

@@ -25,6 +25,7 @@ const AMBER: Color = rgb(0xd97a0b);
 const LOST: Color = rgb(0xff5470);
 const FROZEN: Color = rgb(0xfb923c);
 const NOTHING: Color = rgb(0x0c0e15);
+const FINE: Color = rgb(0x2fbf71);
 const QUIET: Color = rgb(0x59627c);
 const NAME: Color = rgb(0xf4f6fb);
 const INFO: Color = rgb(0x898c93);
@@ -43,6 +44,8 @@ const RADIUS: f32 = 12.0;
 pub enum What {
     /// Une place libre.
     Empty,
+    /// Aucune source en alarme.
+    Fine,
     Source(Box<Tile>),
     Clock {
         text: String,
@@ -62,11 +65,22 @@ pub enum What {
         /// Ce qui suit : l'heure, le nom, la durée.
         after: Vec<[String; 3]>,
     },
-    Text(String),
+    Text {
+        text: String,
+        align: Align,
+        /// 1 : la taille d'office.
+        size: f32,
+    },
     Logo(Option<Arc<Sprite>>),
     Levels {
         v: Vec<f32>,
-        lufs: String,
+        /// Combien de canaux.
+        n: usize,
+        lufs: Option<String>,
+        /// L'échelle, en dB.
+        scale: bool,
+        /// Le nom, en haut (vrai) ou en bas.
+        name: Option<(String, bool)>,
     },
     /// Le nom, quoi, depuis combien de temps, déjà vue.
     Alarms(Vec<(String, Trouble, String, bool)>),
@@ -82,6 +96,8 @@ pub struct Tile {
     pub trouble: Option<(Trouble, String)>,
     pub lufs: Option<String>,
     pub tc: Option<String>,
+    /// De « Source en alarme » : le rang de celle montrée, combien il y en a.
+    pub turn: Option<(usize, usize)>,
     /// L'image de chaque trame (une seule en progressif), et comment la réduire.
     pub pics: Vec<(Arc<Pic>, Scan)>,
     pub plans: Vec<Option<Plan>>,
@@ -185,7 +201,8 @@ impl Cell {
         }
         match &self.what {
             What::Clock { text } => {
-                cv.text(k, Face::Mono, f(0.62, 0.19), 0.0, cx, cy, Align::Center, WHITE, text);
+                let px = f(0.62, if text.len() > 5 { 0.19 } else { 0.3 });
+                cv.text(k, Face::Mono, px, 0.0, cx, cy, Align::Center, WHITE, text);
             }
             What::Dial(hh, mm, ss) => {
                 let u = (w.min(h) as f32) * 0.92 / 100.0;
@@ -224,21 +241,60 @@ impl Cell {
                     self.list(cv, k, z, (title, left, *part, *on), after);
                 }
             }
-            What::Text(t) => {
-                let px = f(0.5, 0.12);
-                let t = k.clip(Face::Bold, px, 0.0, t, w as f32 * 0.96);
-                cv.text(k, Face::Bold, px, 0.0, cx, cy, Align::Center, WHITE, &t);
+            What::Text { text, align, size } => {
+                let (px, pad) = ((f(0.5, 0.12) * size).min(sh * 0.86 * z), w as f32 * 0.04);
+                let t = k.clip(Face::Bold, px, 0.0, text, w as f32 - 2.0 * pad);
+                let x = match align {
+                    Align::Left => x0 as f32 + pad,
+                    Align::Right => x1 as f32 - pad,
+                    Align::Center => cx,
+                };
+                cv.text(k, Face::Bold, px, 0.0, x, cy, *align, WHITE, &t);
             }
-            What::Levels { v, lufs } => {
-                let (px, py) = (w as f32 * 0.07, h as f32 * 0.05);
+            What::Levels { v, n, lufs, scale, name } => {
+                // Le nom dans un bandeau, comme celui d'une source.
+                let u = if name.is_some() { (unit(sh) * z).round() } else { 0.0 };
+                let (mut y, h) = (y0 as f32, h as f32 - u);
+                if let Some((name, high)) = name {
+                    let top = if *high { y0 } else { y1 - u as i32 };
+                    y += if *high { u } else { 0.0 };
+                    let px = unit(sh) * z * 0.6;
+                    cv.shade(x0, top, w, u as i32, FOOT, 255);
+                    let name = k.clip(Face::Bold, px, 0.0, name, w as f32 - px * 1.6);
+                    cv.text(
+                        k,
+                        Face::Bold,
+                        px,
+                        0.0,
+                        x0 as f32 + px * 0.8,
+                        top as f32 + u / 2.0,
+                        Align::Left,
+                        NAME,
+                        &name,
+                    );
+                }
+                let tall = sh - u / z;
+                let f = |a: f32, b: f32| (tall * a).min(sw * b) * z;
+                let (px, py) = (w as f32 * 0.07, h * 0.05 + if *scale { 4.0 * z } else { 0.0 });
                 let (a, b) = (f(0.2, 0.1), f(0.1, 0.05));
-                let tw = k.width(Face::Mono, a, 0.0, "−88,8");
-                let bars = w as f32 - px * 3.0 - tw;
-                meters(cv, [x0 as f32 + px, y0 as f32 + py, bars, h as f32 - py * 2.0], 8, v, 3.0 * z, z);
-                let x = x1 as f32 - px - tw;
-                let top = cy - (a + b) * 0.56;
-                cv.text(k, Face::Mono, a, 0.0, x + tw, top + a * 0.56, Align::Right, WHITE, lufs);
-                cv.text(k, Face::Semi, b, b * 0.05, x + tw, top + a * 1.12 + b * 0.56, Align::Right, DIM, "LUFS");
+                let tw = if lufs.is_some() { k.width(Face::Mono, a, 0.0, "−88,8") } else { 0.0 };
+                let small = (tall * 0.055).clamp(11.0, 20.0) * z;
+                let mark = if *scale { 5.0 * z + k.width(Face::Semi, small, 0.0, "50") } else { 0.0 };
+                let bars = w as f32 - px * if lufs.is_some() { 3.0 } else { 2.0 } - tw - mark;
+                let (x, top, long) = (x0 as f32 + px, y + py, h - py * 2.0);
+                let gap = [4.0, 3.0, 2.0][(*n > 2) as usize + (*n > 4) as usize];
+                meters(cv, [x, top, bars, long], *n, v, gap * z, z);
+                if *scale {
+                    for i in 0..=5 {
+                        let (y, said) = (top + long * i as f32 / 5.0, (i * 10).to_string());
+                        cv.text(k, Face::Semi, small, 0.0, x + bars + 5.0 * z, y, Align::Left, MARK, &said);
+                    }
+                }
+                if let Some(lufs) = lufs {
+                    let (r, top) = (x1 as f32 - px, y + h / 2.0 - (a + b) * 0.56);
+                    cv.text(k, Face::Mono, a, 0.0, r, top + a * 0.56, Align::Right, WHITE, lufs);
+                    cv.text(k, Face::Semi, b, b * 0.05, r, top + a * 1.12 + b * 0.56, Align::Right, DIM, "LUFS");
+                }
             }
             What::Alarms(l) => {
                 let s = (sw / 640.0).min(sh / 120.0);
@@ -247,15 +303,22 @@ impl Cell {
                 let (l0, r0) = (x0 as f32 + 24.0 * s, x1 as f32 - 24.0 * s);
                 for (i, (name, what, since, seen)) in l.iter().take(lines as usize).enumerate() {
                     let y = y0 as f32 + (i as f32 + 0.5) * step;
-                    let ink = if *what == Trouble::Frozen { FROZEN } else { LOST };
+                    let ink = if what.mild() { FROZEN } else { LOST };
                     cv.icon(k, Icon::Alert, l0, y, 26.0 * s, if *seen { DIM } else { ink });
-                    let half = (r0 - l0 - 42.0 * s) * 0.45;
+                    // Le nom laisse sa place à l'alarme.
+                    let room = r0 - l0 - 42.0 * s - k.width(Face::Mono, 24.0 * s, 0.0, since);
+                    let what_w = k.width(Face::Semi, 26.0 * s, 0.0, said(*what)) + 16.0 * s;
+                    let half = (room * 0.45).min(room - what_w).max(0.0);
                     let name = k.clip(Face::Bold, 26.0 * s, 0.0, name, half - 16.0 * s);
                     let ink = if *seen { DIM } else { WHITE };
                     cv.text(k, Face::Bold, 26.0 * s, 0.0, l0 + 42.0 * s, y, Align::Left, ink, &name);
                     cv.text(k, Face::Semi, 26.0 * s, 0.0, l0 + 42.0 * s + half, y, Align::Left, DIM, said(*what));
                     cv.text(k, Face::Mono, 24.0 * s, 0.0, r0, y, Align::Right, DIM, since);
                 }
+            }
+            What::Fine => {
+                let size = (sh / 3.0).min(90.0) * z;
+                cv.icon(k, Icon::Check, (x0 + x1) as f32 / 2.0 - size / 2.0, (y0 + y1) as f32 / 2.0, size, FINE);
             }
             _ => {}
         }
@@ -404,6 +467,17 @@ impl Cell {
             cv.round(x as i32, y as i32, bw.ceil() as i32, bh as i32, [(5.0 * z) as i32; 4], SHADOW, 184);
             cv.text(k, Face::Mono, px, 0.0, x + px * 0.5, y + bh / 2.0, Align::Left, WHITE, tc);
         }
+        if let Some((at, n)) = t.turn.filter(|(_, n)| *n > 1) {
+            // Un point par source en alarme, celui de la montrée plein.
+            let n = n.min(12);
+            let mut x = (x0 + x1) as f32 / 2.0 - (n as f32 * 22.0 - 10.0) * z / 2.0;
+            for i in 0..n {
+                let d = (12.0 * z).round() as i32;
+                let a = if i == at.min(n - 1) { 255 } else { 90 };
+                cv.round(x.round() as i32, y0 + ((18.0 * z + up).round() as i32), d, d, [d / 2; 4], WHITE, a);
+                x += 22.0 * z;
+            }
+        }
         // Avec un nom dans l'image, les niveaux y sont aussi.
         let alarm = t.trouble.as_ref().filter(|_| t.look.alarm);
         let place = match t.look.name.as_str() {
@@ -463,7 +537,7 @@ impl Cell {
         let u = unit(self.size.1) * z;
         let px = u * 0.6;
         let tally = t.tally.filter(|_| t.look.tally == "bandeau").map(color);
-        let ground = alarm.map(|(w, _)| if *w == Trouble::Frozen { AMBER } else { RED }).or(tally);
+        let ground = alarm.map(|(w, _)| if w.mild() { AMBER } else { RED }).or(tally);
         let (y, h) = match place {
             "haut" => (y0, u.round() as i32),
             "bas" => (y1 - u.round() as i32, u.round() as i32),
@@ -638,6 +712,7 @@ mod tests {
             trouble: None,
             lufs: Some("−23,1".into()),
             tc: None,
+            turn: Some((1, 3)),
             pics: vec![(grey, ALL)],
             plans: vec![],
         };
@@ -649,6 +724,7 @@ mod tests {
         cell.draw(&mut Canvas::new(&mut b, 1920, 0..1080), &mut Cache::default(), 1.0, &mut row);
         assert_eq!(y_at(&b, 1920, 300, 200), 150, "the picture");
         assert_eq!(y_at(&b, 1920, 300, 340), FOOT.0, "the band under it");
+        assert!(y_at(&b, 1920, 340, 130) > 230, "the turn of this one");
         assert_eq!(y_at(&b, 1920, 520, 200), CARD.0, "beside the picture, the levels");
         assert_eq!((y_at(&b, 1920, 103, 200), y_at(&b, 1920, 300, 366)), (0, 0), "nothing around the card");
         assert!(y_at(&b, 1920, 106, 106) < 20 && y_at(&b, 1920, 120, 106) == 150, "its corners are round");
@@ -679,6 +755,7 @@ mod tests {
         let all = || {
             vec![
                 What::Empty,
+                What::Fine,
                 What::Clock { text: "20:45:12".into() },
                 What::Dial(20, 45, 12),
                 What::Chrono { label: "FIN DU JT".into(), text: "−12:34".into() },
@@ -689,9 +766,10 @@ mod tests {
                     on: true,
                     after: vec![["20:38".into(), "Itw maire".into(), "3:00".into()]; 9],
                 },
-                What::Text("Régie A".into()),
+                What::Text { text: "Régie A".into(), align: Align::Left, size: 1.5 },
                 What::Logo(None),
-                What::Levels { v: vec![0.7; 8], lufs: "−23,1".into() },
+                What::Levels { v: vec![0.7; 8], n: 8, lufs: Some("−23,1".into()), scale: false, name: None },
+                What::Levels { v: vec![0.7; 8], n: 2, lufs: None, scale: true, name: Some(("CAM 1".into(), true)) },
                 What::Alarms(vec![("HF 2".into(), Trouble::Lost, "1:07".into(), false); 6]),
             ]
         };

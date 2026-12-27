@@ -18,7 +18,7 @@ use crate::{
     feeds::grain_ns,
     model::{self, Config, Item, Screen},
     now_ms,
-    paint::{Cache, Canvas, Sprite},
+    paint::{Align, Cache, Canvas, Sprite},
     scale::{wants_full, Scan, ALL},
     sound::Sound,
     tally::Tally,
@@ -57,11 +57,14 @@ impl Screens {
     }
 }
 
+/// L'image, la place qu'elle prend, l'échelle (en centièmes), remplie.
+type SpriteKey = (String, i32, i32, u32, bool);
+
 /// Ce qu'un écran garde d'une image à l'autre.
 #[derive(Default)]
 struct Kept {
     plans: Plans,
-    sprites: HashMap<(String, i32, i32, u32), Option<Arc<Sprite>>>,
+    sprites: HashMap<SpriteKey, Option<Arc<Sprite>>>,
 }
 
 fn run(app: &Arc<App>, id: &str, stop: &AtomicBool) {
@@ -265,12 +268,15 @@ fn cells(app: &App, c: &Config, s: &Screen, k: f32, t: u64, field: u64, kept: &m
     let clock = app.time();
     let mut out = Vec::with_capacity(s.layout.items.len());
     for i in &s.layout.items {
-        let feed = i.s.as_deref().and_then(|id| app.feeds.get(id));
+        // La source en alarme : celle du moment, sinon celle choisie pour quand tout va bien.
+        let bad = if i.k == "bad" { app.alarms.turn(i.style.as_deref() == Some("last"), now_ms()) } else { None };
+        let id = bad.as_ref().map(|b| b.0.s.as_str()).or(i.s.as_deref());
+        let feed = id.and_then(|id| app.feeds.get(id));
         let what = match i.k.as_str() {
-            "src" => {
-                let name = i.s.as_deref().and_then(|id| name_of(c, app, id));
+            "src" | "bad" => {
+                let name = id.and_then(|id| name_of(c, app, id));
                 let (Some(name), Some(f)) = (name, feed) else {
-                    out.push((None, Cell::new(i, k, What::Empty)));
+                    out.push((None, Cell::new(i, k, if i.k == "bad" { What::Fine } else { What::Empty })));
                     continue;
                 };
                 let look = i.o.over(&s.layout.base);
@@ -284,7 +290,11 @@ fn cells(app: &App, c: &Config, s: &Screen, k: f32, t: u64, field: u64, kept: &m
                 let (w, h, fields) = pics.first().map_or((1920, 1080, true), |(p, _)| (p.w, p.h, p.field.is_some()));
                 f.show(wants_full(place, w, h, fields, scans[0].1));
                 let limits = c.alarms.of(&f.source.read().unwrap().key, true);
-                let trouble = f.troubles(&limits).into_iter().next().map(|(w, since)| (w, span(now_ms() - since)));
+                let trouble = match &bad {
+                    Some((a, ..)) => Some((a.what, a.from)),
+                    None => f.troubles(&limits).into_iter().next(),
+                };
+                let trouble = trouble.map(|(w, since)| (w, span(now_ms() - since)));
                 // Sans trame du tout, l'image reste noire.
                 let pics = if pics.len() == scans.len() { pics } else { vec![] };
                 let levels = f.levels.read().unwrap().clone();
@@ -304,6 +314,7 @@ fn cells(app: &App, c: &Config, s: &Screen, k: f32, t: u64, field: u64, kept: &m
                     levels: levels.v,
                     trouble,
                     pics,
+                    turn: bad.map(|(_, i, n)| (i, n)),
                     plans: kept.plans.remove(&i.id).unwrap_or_default(),
                 };
                 compose::plan(&mut tile, i, k);
@@ -311,6 +322,7 @@ fn cells(app: &App, c: &Config, s: &Screen, k: f32, t: u64, field: u64, kept: &m
                 continue;
             }
             "clock" if i.style.as_deref() == Some("cadran") => What::Dial(clock.0, clock.1, clock.2),
+            "clock" if i.o.sec == Some(false) => What::Clock { text: format!("{:02}:{:02}", clock.0, clock.1) },
             "clock" => What::Clock { text: format!("{:02}:{:02}:{:02}", clock.0, clock.1, clock.2) },
             "chrono" => {
                 let (label, left) = chrono(app, s, i);
@@ -339,18 +351,43 @@ fn cells(app: &App, c: &Config, s: &Screen, k: f32, t: u64, field: u64, kept: &m
                 }
                 None => What::Air { title: "—".into(), left: countdown(None), part: 0.0, on: false, after: vec![] },
             },
-            "text" => What::Text(i.text.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| s.name.clone())),
+            "text" => What::Text {
+                text: i.text.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| s.name.clone()),
+                align: match i.o.align.as_deref() {
+                    Some("gauche") => Align::Left,
+                    Some("droite") => Align::Right,
+                    _ => Align::Center,
+                },
+                size: match i.o.size.as_deref() {
+                    Some("petite") => 0.6,
+                    Some("grande") => 1.5,
+                    _ => 1.0,
+                },
+            },
             "logo" => What::Logo(sprite(app, i, k, kept)),
             "vu" => {
                 if let Some(f) = &feed {
                     f.show(false);
                 }
                 let l = feed.map(|f| f.levels.read().unwrap().clone()).unwrap_or_default();
-                What::Levels { v: l.v, lufs: l.lufs.map_or("−∞".into(), lufs) }
+                let name = || i.o.label.clone().filter(|l| !l.is_empty()).or_else(|| name_of(c, app, id?));
+                What::Levels {
+                    v: l.v,
+                    n: i.o.vu.as_deref().and_then(|n| n.parse().ok()).filter(|n| *n > 0).unwrap_or(8),
+                    lufs: (i.o.lufs.as_deref() != Some("non")).then(|| l.lufs.map_or("−∞".into(), lufs)),
+                    scale: i.o.scale == Some(true),
+                    name: i
+                        .o
+                        .name
+                        .as_deref()
+                        .filter(|n| *n != "sans")
+                        .map(|n| (name().unwrap_or_default(), n == "haut")),
+                }
             }
             _ => {
                 let one = |a: Alarm| (a.name.clone(), a.what, span(now_ms() - a.from), a.ack);
-                What::Alarms(app.alarms.now().into_iter().map(one).collect())
+                let all = i.o.seen != Some(false);
+                What::Alarms(app.alarms.now().into_iter().filter(|a| all || !a.ack).map(one).collect())
             }
         };
         out.push((None, Cell::new(i, k, what)));
@@ -361,7 +398,8 @@ fn cells(app: &App, c: &Config, s: &Screen, k: f32, t: u64, field: u64, kept: &m
 /// L'image posée, à la taille de sa place ; relue quand la place change.
 fn sprite(app: &App, i: &Item, k: f32, kept: &mut Kept) -> Option<Arc<Sprite>> {
     let img = i.img.clone()?;
-    let key = (img.clone(), i.w, i.h, (k * 100.0) as u32);
+    let fill = i.o.crop.as_deref() == Some("remplir");
+    let key = (img.clone(), i.w, i.h, (k * 100.0) as u32, fill);
     if kept.sprites.len() > 24 {
         kept.sprites.clear();
     }
@@ -369,7 +407,8 @@ fn sprite(app: &App, i: &Item, k: f32, kept: &mut Kept) -> Option<Arc<Sprite>> {
         .entry(key)
         .or_insert_with(|| {
             let (px, w, h) = crate::images::read(&app.data_dir, &img)?;
-            let z = (i.w as f32 * k / w as f32).min(i.h as f32 * k / h as f32);
+            let (a, b) = (i.w as f32 * k / w as f32, i.h as f32 * k / h as f32);
+            let z = if fill { a.max(b) } else { a.min(b) };
             let size = |v: usize| ((v as f32 * z).round() as usize).max(1);
             Some(Arc::new(Sprite::new(&px, w, h, size(w), size(h))))
         })

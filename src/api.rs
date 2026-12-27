@@ -27,6 +27,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/live", get(live::open))
         .route("/api/screens", post(add))
         .route("/api/screens/{id}", put(edit).delete(remove))
+        .route("/api/screens/{id}/outputs", get(outputs))
         .route("/api/screens/{id}/items/{item}/source", put(source))
         .route("/api/screens/{id}/items/{item}/start", post(start))
         .route("/api/screens/{id}/memories", post(keep))
@@ -216,6 +217,16 @@ async fn remove(State(s): State<Arc<App>>, me: User, Path(id): Path<String>) -> 
         Ok(())
     })?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Les sorties du Core qui envoient cet écran.
+async fn outputs(State(s): State<Arc<App>>, _me: User, Path(id): Path<String>) -> ApiResult<Json<Vec<Value>>> {
+    let l = tokio::task::spawn_blocking(move || s.core.sent())
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|l| l)
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+    Ok(Json(l.into_iter().filter(|d| d["channel"] == id.as_str()).collect()))
 }
 
 #[derive(Deserialize)]

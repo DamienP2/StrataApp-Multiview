@@ -1,14 +1,15 @@
 // La page : les écrans tels qu'ils sortent, et leur éditeur.
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, ArrowUpRight, Check, Headphones, LayoutGrid, Maximize, Plus, RotateCcw, Settings, SquarePen, TriangleAlert, Volume2 } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, Check, Headphones, LayoutGrid, Maximize, MonitorUp, Plus, RotateCcw, Settings, SquarePen, TriangleAlert, Volume2 } from 'lucide-react';
 import { confirmDialog, Dropdown, openContextMenu, promptDialog, setTheme, StatusPill, Switch, TopBar, UserMenu, type ThemePref } from '@strata/ui';
+import { Outputs } from './Outputs';
 import { AlarmsPage, BellButton, inkOf } from './Alarms';
 import { api, call, report } from './api';
 import { Editor, ELS, type Draft } from './Editor';
 import { connect, listen, useLive, type Alarm } from './live';
 import { Mini } from './mini';
 import { look, sizeOf, type Memory, type Screen } from './model';
-import { Fit, gap, loud, Output, Picture, SAID, unit } from './mosaic';
+import { Fit, gap, loud, Output, Picture, saying, unit } from './mosaic';
 import { New } from './New';
 import { hms, setZone, span } from './util';
 
@@ -35,7 +36,7 @@ function AlarmLine({ a, me }: { a: Alarm; me: Me }) {
   return (
     <div className={a.to || a.ack ? 'off' : ''}>
       <TriangleAlert size={15} className={a.to ? '' : inkOf(a)} />
-      <span><b title={a.name}>{a.name}</b><small>{SAID[a.what]} {span((a.to || now) - a.from)}</small></span><time>{hms(a.from).slice(0, 5)}</time>
+      <span><b title={a.name}>{a.name}</b><small>{saying(a)} {span((a.to || now) - a.from)}</small></span><time>{hms(a.from).slice(0, 5)}</time>
       {!a.to && !a.ack && me.recall && <button type="button" className="tb" title="Acquitter" aria-label="Acquitter" onClick={() => void call('POST', '/api/alarms/ack', { s: a.s, what: a.what })}><Check size={15} /></button>}
     </div>
   );
@@ -121,7 +122,7 @@ function Direct({ screen, me, head, grow, alarms }: { screen: Screen; me: Me; he
             <>
               <Output id={screen.id} />
               {items.map((i) => (
-                <button key={i.id} type="button" className={`pick${picked === i.id ? ' on' : ''}`} aria-label={ELS.find((e) => e[0] === i.k)?.[1] ?? 'Source'} style={{ left: i.x * k, top: i.y * k, width: i.w * k, height: i.h * k, '--k': k } as React.CSSProperties} onClick={() => setOn(i.id)} onDoubleClick={() => i.k === 'src' && i.s && grow(i.s)}>
+                <button key={i.id} type="button" className={`pick${picked === i.id ? ' on' : ''}`} aria-label={i.k === 'src' ? 'Source' : ELS.find((e) => e[0] === i.k)?.[1]} style={{ left: i.x * k, top: i.y * k, width: i.w * k, height: i.h * k, '--k': k } as React.CSSProperties} onClick={() => setOn(i.id)} onDoubleClick={() => i.k === 'src' && i.s && grow(i.s)}>
                   {i.k === 'src' && i.s && (solo === i.s || screen.layout.sound === i.s) && <span className={`ear${solo === i.s ? '' : ' out-s'}`} style={{ left: (gap(i) + 10) * k, bottom: (gap(i) + 10 + (look(i, screen.layout.base).name === 'dessous' ? unit(i.h) : 0)) * k }}><Volume2 size={14} /></span>}
                 </button>
               ))}
@@ -177,6 +178,7 @@ export function App() {
       if (document.fullscreenElement) void document.exitFullscreen();
     };
   }, [big]);
+  const [outs, setOuts] = useState(false);
   const unseen = useLive((s) => s.alarms.some((a) => !a.to && !a.ack));
   const unsaved = screens.some((s) => drafts[s.id] && !same(drafts[s.id], draftOf(s)));
   useEffect(() => {
@@ -191,7 +193,8 @@ export function App() {
   const page = me.edit || tab === 'alarmes' ? tab : 'direct';
   const pick = (id: string) => (setCur(id), void remember('screen', id));
   const go = (t: typeof tab) => (setTab(t), history.replaceState(null, '', t === 'direct' ? '/' : `/${t}`));
-  const at = (path: string) => new URL(path, new URL(me.cockpit!, location.href)).toString();
+  const at = (path: string) => new URL(path, new URL(me.cockpit ?? '/', location.href)).toString();
+  const toRouting = me.user.admin && me.cockpit ? () => void (location.href = at('reglages/flux/routage')) : undefined;
   const draft = screen && (drafts[screen.id] ?? draftOf(screen));
   const dirty = !!screen && !same(draft, draftOf(screen));
   const drop = (id: string) => setDrafts(({ [id]: _, ...l }) => l);
@@ -220,7 +223,7 @@ export function App() {
       {page === 'editeur' ? (
         <><button type="button" className="btn" disabled={!dirty} onClick={() => drop(screen.id)}>Annuler</button><button type="button" className="btn amb" disabled={!dirty} onClick={() => void put()}>Mettre à l’écran</button></>
       ) : (
-        <button type="button" className="btn" onClick={() => show({ k: 'screen', id: screen.id })}><Maximize size={15} />Plein écran</button>
+        <><button type="button" className="btn" onClick={() => setOuts(true)}><MonitorUp size={15} />Sorties</button><button type="button" className="btn" onClick={() => show({ k: 'screen', id: screen.id })}><Maximize size={15} />Plein écran</button></>
       )}
     </div>
   );
@@ -243,12 +246,13 @@ export function App() {
         ) : !screen ? (
           <div className="none">{me.edit && <button type="button" className="btn pri" onClick={() => setNeu(true)}><Plus size={16} />Nouvel écran</button>}</div>
         ) : page === 'editeur' ? (
-          <Editor key={screen.id} draft={draft} set={(d) => setDrafts((l) => ({ ...l, [screen.id]: d }))} head={head} link={me.user.admin && me.cockpit ? () => (location.href = at('reglages/flux/routage')) : undefined} />
+          <Editor key={screen.id} draft={draft} set={(d) => setDrafts((l) => ({ ...l, [screen.id]: d }))} head={head} link={toRouting} />
         ) : (
           <Direct key={screen.id} screen={screen} me={me} head={head} grow={(id) => show({ k: 'source', id })} alarms={() => go('alarmes')} />
         )}
       </div>
       {big && <div className="out big" onClick={() => setBig(null)}>{big.k === 'screen' ? <Output id={big.id} full /> : <Picture id={big.id} big />}</div>}
+      {outs && screen && <Outputs id={screen.id} name={screen.name} at={at} link={toRouting} close={() => setOuts(false)} />}
       {neu && <New close={() => setNeu(false)} made={(id) => (setNeu(false), pick(id), go('editeur'))} />}
     </div>
   );

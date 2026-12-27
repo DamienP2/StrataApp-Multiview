@@ -13,13 +13,17 @@ import { Fit, gap, loud, Output, Picture, saying, unit } from './mosaic';
 import { New } from './New';
 import { hms, setZone, span } from './util';
 
+type Right = `multiview.${'recall' | 'source' | 'sound' | 'timer' | 'ack' | 'alarms' | 'edit' | 'memories' | 'screens' | 'tally'}`;
+
 interface Me {
   user: { name: string; display: string; admin: boolean; theme: string };
-  recall: boolean;
-  edit: boolean;
+  /** Ses droits (`src/user.rs`). */
+  rights: Right[];
   timezone: string | null;
   cockpit: string | null;
 }
+
+const can = (me: Me, r: Right) => me.rights.includes(r);
 
 const Clock = () => <span className="clk">{useLive((s) => hms(s.now))}</span>;
 const remember = (k: string, v?: string) => {
@@ -37,7 +41,7 @@ function AlarmLine({ a, me }: { a: Alarm; me: Me }) {
     <div className={a.to || a.ack ? 'off' : ''}>
       <TriangleAlert size={15} className={a.to ? '' : inkOf(a)} />
       <span><b title={a.name}>{a.name}</b><small>{saying(a)} {span((a.to || now) - a.from)}</small></span><time>{hms(a.from).slice(0, 5)}</time>
-      {!a.to && !a.ack && me.recall && <button type="button" className="tb" title="Acquitter" aria-label="Acquitter" onClick={() => void call('POST', '/api/alarms/ack', { s: a.s, what: a.what })}><Check size={15} /></button>}
+      {!a.to && !a.ack && can(me, 'multiview.ack') && <button type="button" className="tb" title="Acquitter" aria-label="Acquitter" onClick={() => void call('POST', '/api/alarms/ack', { s: a.s, what: a.what })}><Check size={15} /></button>}
     </div>
   );
 }
@@ -71,7 +75,7 @@ function Side({ screen, on, me, grow, alarms }: { screen: Screen; on: string; me
           <div className="mon">{s?.video && <Picture id={s.id} />}</div>
           <h3>{tally && <i className={`pt ${tally}`} />}{s ? i.o.label || s.name : 'Libre'}</h3>
           <div className="ed">
-            {i.k === 'src' && <><span>Source</span><Dropdown value={i.s ?? ''} placeholder="Libre" disabled={!me.recall} options={sources.map((x) => ({ value: x.id, label: x.name, detail: x.kind }))} onChange={(v) => void call('PUT', `/api/screens/${screen.id}/items/${i.id}/source`, { source: v })} /></>}
+            {i.k === 'src' && <><span>Source</span><Dropdown value={i.s ?? ''} placeholder="Libre" disabled={!can(me, 'multiview.source')} options={sources.map((x) => ({ value: x.id, label: x.name, detail: x.kind }))} onChange={(v) => void call('PUT', `/api/screens/${screen.id}/items/${i.id}/source`, { source: v })} /></>}
             {s && <Measures id={s.id} />}
           </div>
           {s && (
@@ -80,13 +84,13 @@ function Side({ screen, on, me, grow, alarms }: { screen: Screen; on: string; me
               {s.video && <button type="button" className="btn" onClick={() => grow(s.id)}><Maximize size={15} />Agrandir</button>}
             </div>
           )}
-          {s && <div className="sws"><Switch label="Son dans la sortie" disabled={!me.recall} checked={screen.layout.sound === s.id} onChange={(v) => void call('PUT', `/api/screens/${screen.id}/sound`, { source: v ? s.id : null })} /></div>}
+          {s && <div className="sws"><Switch label="Son dans la sortie" disabled={!can(me, 'multiview.sound')} checked={screen.layout.sound === s.id} onChange={(v) => void call('PUT', `/api/screens/${screen.id}/sound`, { source: v ? s.id : null })} /></div>}
         </>
       ) : (
         i && (
           <>
             <h3>{ELS.find((e) => e[0] === i.k)?.[1]}</h3>
-            {i.k === 'chrono' && i.until === 'd' && me.recall && <div className="two-b"><button type="button" className="btn" onClick={() => void call('POST', `/api/screens/${screen.id}/items/${i.id}/start`)}><RotateCcw size={15} />Relancer</button></div>}
+            {i.k === 'chrono' && i.until === 'd' && can(me, 'multiview.timer') && <div className="two-b"><button type="button" className="btn" onClick={() => void call('POST', `/api/screens/${screen.id}/items/${i.id}/start`)}><RotateCcw size={15} />Relancer</button></div>}
           </>
         )
       )}
@@ -129,12 +133,12 @@ function Direct({ screen, me, head, grow, alarms }: { screen: Screen; me: Me; he
             </>
           )}</Fit>
         </div>
-        {(screen.memories.length > 0 || me.edit) && (
+        {(screen.memories.length > 0 || can(me, 'multiview.memories')) && (
           <div className="strip">
             {screen.memories.map((m) => (
-              <button type="button" key={m.id} className={screen.memory === m.id ? 'on' : ''} disabled={!me.recall} onClick={() => void call('POST', `${url}/${m.id}/recall`)} onContextMenu={(e) => me.edit && menu(e, m)}><Mini l={m.layout.items} v={size[0] < size[1]} /><span>{m.name}</span></button>
+              <button type="button" key={m.id} className={screen.memory === m.id ? 'on' : ''} disabled={!can(me, 'multiview.recall')} onClick={() => void call('POST', `${url}/${m.id}/recall`)} onContextMenu={(e) => can(me, 'multiview.memories') && menu(e, m)}><Mini l={m.layout.items} v={size[0] < size[1]} /><span>{m.name}</span></button>
             ))}
-            {me.edit && <button type="button" className="add" title="Mémoriser" aria-label="Mémoriser" onClick={() => void keep()}><Plus size={18} /></button>}
+            {can(me, 'multiview.memories') && <button type="button" className="add" title="Mémoriser" aria-label="Mémoriser" onClick={() => void keep()}><Plus size={18} /></button>}
           </div>
         )}
       </section>
@@ -190,7 +194,7 @@ export function App() {
 
   if (!me || !loaded) return null;
   const screen = screens.find((s) => s.id === cur) ?? screens[0];
-  const page = me.edit || tab === 'alarmes' ? tab : 'direct';
+  const page = can(me, 'multiview.edit') || tab === 'alarmes' ? tab : 'direct';
   const pick = (id: string) => (setCur(id), void remember('screen', id));
   const go = (t: typeof tab) => (setTab(t), history.replaceState(null, '', t === 'direct' ? '/' : `/${t}`));
   const at = (path: string) => new URL(path, new URL(me.cockpit ?? '/', location.href)).toString();
@@ -209,15 +213,15 @@ export function App() {
   }
   const menu = (e: React.MouseEvent, s: Screen) =>
     openContextMenu(e, [
-      { label: 'Renommer', onClick: () => void promptDialog({ title: 'Renommer', label: 'Nom', value: s.name }).then((name) => (name?.trim() ? call('PUT', `/api/screens/${s.id}`, { name }) : undefined)) },
+      { label: 'Renommer', disabled: !can(me, 'multiview.edit'), onClick: () => void promptDialog({ title: 'Renommer', label: 'Nom', value: s.name }).then((name) => (name?.trim() ? call('PUT', `/api/screens/${s.id}`, { name }) : undefined)) },
       'sep',
-      { label: 'Supprimer', danger: true, onClick: () => void confirmDialog({ title: `Supprimer l’écran « ${s.name} » ?`, message: 'Sa sortie est rendue, ses mémoires aussi.', confirm: 'Supprimer', danger: true }).then((ok) => ok && call('DELETE', `/api/screens/${s.id}`)) },
+      { label: 'Supprimer', danger: true, disabled: !can(me, 'multiview.screens'), onClick: () => void confirmDialog({ title: `Supprimer l’écran « ${s.name} » ?`, message: 'Sa sortie est rendue, ses mémoires aussi.', confirm: 'Supprimer', danger: true }).then((ok) => ok && call('DELETE', `/api/screens/${s.id}`)) },
     ]);
   const head = screen && (
     <div className="bar">
       <div className="tabs" role="tablist">
-        {screens.map((s) => <button type="button" role="tab" aria-selected={s === screen} key={s.id} className={s === screen ? 'on' : ''} onClick={() => pick(s.id)} onContextMenu={(e) => me.edit && menu(e, s)}>{s.name}</button>)}
-        {me.edit && <button type="button" title="Nouvel écran" aria-label="Nouvel écran" onClick={() => setNeu(true)}><Plus size={16} /></button>}
+        {screens.map((s) => <button type="button" role="tab" aria-selected={s === screen} key={s.id} className={s === screen ? 'on' : ''} onClick={() => pick(s.id)} onContextMenu={(e) => (can(me, 'multiview.edit') || can(me, 'multiview.screens')) && menu(e, s)}>{s.name}</button>)}
+        {can(me, 'multiview.screens') && <button type="button" title="Nouvel écran" aria-label="Nouvel écran" onClick={() => setNeu(true)}><Plus size={16} /></button>}
       </div>
       <span className="sp" />
       {page === 'editeur' ? (
@@ -236,15 +240,17 @@ export function App() {
       <div className="shell">
         <nav className="rail">
           <button type="button" className={page === 'direct' ? 'on' : ''} title="Écrans" aria-label="Écrans" onClick={() => go('direct')}><LayoutGrid size={19} /></button>
-          {me.edit && <button type="button" className={page === 'editeur' ? 'on' : ''} title="Modifier" aria-label="Modifier" onClick={() => go('editeur')}><SquarePen size={18} /></button>}
+          {can(me, 'multiview.edit') && <button type="button" className={page === 'editeur' ? 'on' : ''} title="Modifier" aria-label="Modifier" onClick={() => go('editeur')}><SquarePen size={18} /></button>}
           <button type="button" className={page === 'alarmes' ? 'on' : ''} title="Alarmes" aria-label="Alarmes" onClick={() => go('alarmes')}><TriangleAlert size={18} />{unseen && <i className="dot" />}</button>
           <span className="sp" />
           {me.user.admin && me.cockpit && <button type="button" title="Réglages (dans Strata Core)" aria-label="Réglages (dans Strata Core)" onClick={() => (location.href = at('reglages/applis/multiview'))}><Settings size={18} /><ArrowUpRight size={10} className="outw" /></button>}
+          {/* Qui n'est pas administrateur n'entre pas dans les réglages du Core : la page du tally, à part. */}
+          {!me.user.admin && can(me, 'multiview.tally') && <button type="button" title="Tally" aria-label="Tally" onClick={() => window.open('/tally', '_blank')}><Settings size={18} /><ArrowUpRight size={10} className="outw" /></button>}
         </nav>
         {page === 'alarmes' ? (
-          <AlarmsPage acks={me.recall} edits={me.edit} />
+          <AlarmsPage acks={can(me, 'multiview.ack')} edits={can(me, 'multiview.alarms')} />
         ) : !screen ? (
-          <div className="none">{me.edit && <button type="button" className="btn pri" onClick={() => setNeu(true)}><Plus size={16} />Nouvel écran</button>}</div>
+          <div className="none">{can(me, 'multiview.screens') && <button type="button" className="btn pri" onClick={() => setNeu(true)}><Plus size={16} />Nouvel écran</button>}</div>
         ) : page === 'editeur' ? (
           <Editor key={screen.id} draft={draft} set={(d) => setDrafts((l) => ({ ...l, [screen.id]: d }))} head={head} link={toRouting} />
         ) : (

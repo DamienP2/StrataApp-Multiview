@@ -12,12 +12,12 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 use crate::{
-    admin, bad, blocking,
+    bad, blocking,
     feeds::Trouble,
     images, live,
     model::{Config, Layout, Memory, Mixer, Rule, Screen, FORMATS},
     new_id, now_ms, screen,
-    user::User,
+    user::{self, User},
     ApiResult, App,
 };
 
@@ -45,8 +45,9 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/mixers/{id}/number", put(number))
 }
 
-fn allowed(ok: bool) -> ApiResult<()> {
-    ok.then_some(()).ok_or((StatusCode::FORBIDDEN, "you are not allowed to do this".into()))
+/// Refuse le geste sans ce droit.
+fn need(me: &User, right: &str) -> ApiResult<()> {
+    me.can(right).then_some(()).ok_or((StatusCode::FORBIDDEN, "you are not allowed to do this".into()))
 }
 
 async fn state(State(s): State<Arc<App>>, _me: User) -> Json<Value> {
@@ -63,7 +64,7 @@ struct Seen {
 }
 
 async fn ack(State(s): State<Arc<App>>, me: User, Json(b): Json<Seen>) -> ApiResult<StatusCode> {
-    allowed(me.recalls())?;
+    need(&me, user::ACK)?;
     let by = if me.display.is_empty() { &me.name } else { &me.display };
     let done = s.alarms.ack(b.s.as_deref(), b.what, by);
     if !done && b.s.is_some() {
@@ -88,7 +89,7 @@ async fn history(State(s): State<Arc<App>>, _me: User, Query(q): Query<Search>) 
 
 /// Les délais de toutes les sources, puis de chacune : ce qu'elle a en propre, ce qu'elle aurait sans.
 async fn rules(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
-    allowed(me.edits())?;
+    need(&me, user::ALARMS)?;
     let c = s.config();
     let sources: Vec<Value> = c
         .inputs
@@ -112,7 +113,7 @@ struct RuleOf {
 }
 
 async fn rule(State(s): State<Arc<App>>, me: User, Json(b): Json<RuleOf>) -> ApiResult<StatusCode> {
-    allowed(me.edits())?;
+    need(&me, user::ALARMS)?;
     s.change(|c| {
         if !b.rule.check() {
             return Err("this time is not valid".into());
@@ -177,7 +178,7 @@ fn free(c: &Config, name: &str, but: &str) -> Result<(), String> {
 }
 
 async fn add(State(s): State<Arc<App>>, me: User, Json(b): Json<Edit>) -> ApiResult<Json<Value>> {
-    allowed(me.edits())?;
+    need(&me, user::SCREENS)?;
     let id = s.change(|c| {
         if c.screens.len() >= 16 {
             return Err("16 screens at most".into());
@@ -199,7 +200,7 @@ async fn edit(
     Path(id): Path<String>,
     Json(b): Json<Edit>,
 ) -> ApiResult<StatusCode> {
-    allowed(me.edits())?;
+    need(&me, user::EDIT)?;
     s.change(|c| {
         if let Some(n) = &b.name {
             free(c, n, &id)?;
@@ -210,7 +211,7 @@ async fn edit(
 }
 
 async fn remove(State(s): State<Arc<App>>, me: User, Path(id): Path<String>) -> ApiResult<StatusCode> {
-    allowed(me.edits())?;
+    need(&me, user::SCREENS)?;
     s.change(|c| {
         c.screen(&id)?;
         c.screens.retain(|x| x.id != id);
@@ -241,7 +242,7 @@ async fn source(
     Path((id, item)): Path<(String, String)>,
     Json(b): Json<Pick>,
 ) -> ApiResult<StatusCode> {
-    allowed(me.recalls())?;
+    need(&me, user::SOURCE)?;
     s.change(|c| {
         let source = b.source.clone().filter(|x| !x.is_empty());
         if source.as_ref().is_some_and(|x| !c.inputs.iter().any(|i| i.id == *x)) {
@@ -263,7 +264,7 @@ async fn sound(
     Path(id): Path<String>,
     Json(b): Json<Pick>,
 ) -> ApiResult<StatusCode> {
-    allowed(me.recalls())?;
+    need(&me, user::SOUND)?;
     s.change(|c| {
         let source = b.source.clone().filter(|x| !x.is_empty());
         if source.as_ref().is_some_and(|x| !c.inputs.iter().any(|i| i.id == *x)) {
@@ -280,7 +281,7 @@ async fn sound(
 
 /// Un compte à rebours d'une durée repart de son début.
 async fn start(State(s): State<Arc<App>>, me: User, Path((id, item)): Path<(String, String)>) -> ApiResult<StatusCode> {
-    allowed(me.recalls())?;
+    need(&me, user::TIMER)?;
     s.change(|c| {
         let x = c.screen(&id)?;
         let t = x.started.get_mut(&item).ok_or("this screen has changed")?;
@@ -305,7 +306,7 @@ async fn keep(
     Path(id): Path<String>,
     Json(b): Json<Name>,
 ) -> ApiResult<Json<Value>> {
-    allowed(me.edits())?;
+    need(&me, user::MEMORIES)?;
     let mid = s.change(|c| {
         let x = c.screen(&id)?;
         if x.memories.len() >= 50 {
@@ -325,7 +326,7 @@ async fn rename(
     Path((id, mid)): Path<(String, String)>,
     Json(b): Json<Name>,
 ) -> ApiResult<StatusCode> {
-    allowed(me.edits())?;
+    need(&me, user::MEMORIES)?;
     s.change(|c| {
         let x = c.screen(&id)?;
         let m = x.memories.iter_mut().find(|m| m.id == mid).ok_or("this memory no longer exists")?;
@@ -342,7 +343,7 @@ async fn rename(
 }
 
 async fn forget(State(s): State<Arc<App>>, me: User, Path((id, mid)): Path<(String, String)>) -> ApiResult<StatusCode> {
-    allowed(me.edits())?;
+    need(&me, user::MEMORIES)?;
     s.change(|c| {
         let x = c.screen(&id)?;
         x.memories.retain(|m| m.id != mid);
@@ -353,7 +354,7 @@ async fn forget(State(s): State<Arc<App>>, me: User, Path((id, mid)): Path<(Stri
 }
 
 async fn recall(State(s): State<Arc<App>>, me: User, Path((id, mid)): Path<(String, String)>) -> ApiResult<StatusCode> {
-    allowed(me.recalls())?;
+    need(&me, user::RECALL)?;
     s.change(|c| {
         let x = c.screen(&id)?;
         // Par son id, ou par son nom (l'API).
@@ -367,7 +368,7 @@ async fn recall(State(s): State<Arc<App>>, me: User, Path((id, mid)): Path<(Stri
 }
 
 async fn image(State(s): State<Arc<App>>, me: User, b: Bytes) -> ApiResult<Json<Value>> {
-    allowed(me.edits())?;
+    need(&me, user::EDIT)?;
     let id = blocking(move || images::save(&s.data_dir, &b)).await?.map_err(|e| bad(&e))?;
     Ok(Json(json!({ "id": id })))
 }
@@ -382,7 +383,7 @@ async fn picture(State(s): State<Arc<App>>, _me: User, Path(id): Path<String>) -
 
 /// La page Tally : les mélangeurs, les sources reliées, leur numéro et leur état.
 async fn tally(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
-    admin(&me)?;
+    need(&me, user::TALLY)?;
     let c = s.config();
     let mixers: Vec<Value> = c
         .mixers
@@ -419,7 +420,7 @@ impl MixerEdit {
 }
 
 async fn mixer(State(s): State<Arc<App>>, me: User, Json(b): Json<MixerEdit>) -> ApiResult<Json<Value>> {
-    admin(&me)?;
+    need(&me, user::TALLY)?;
     let id = s.change(|c| {
         let m = Mixer { id: new_id(), name: b.check(c, "")?, port: b.port, ..Mixer::default() };
         c.mixers.push(m.clone());
@@ -434,7 +435,7 @@ async fn mixer_edit(
     Path(id): Path<String>,
     Json(b): Json<MixerEdit>,
 ) -> ApiResult<StatusCode> {
-    admin(&me)?;
+    need(&me, user::TALLY)?;
     s.change(|c| {
         let name = b.check(c, &id)?;
         let m = c.mixers.iter_mut().find(|m| m.id == id).ok_or("this mixer no longer exists")?;
@@ -445,7 +446,7 @@ async fn mixer_edit(
 }
 
 async fn mixer_remove(State(s): State<Arc<App>>, me: User, Path(id): Path<String>) -> ApiResult<StatusCode> {
-    admin(&me)?;
+    need(&me, user::TALLY)?;
     s.change(|c| {
         c.mixers.retain(|m| m.id != id);
         Ok(())
@@ -465,7 +466,7 @@ async fn number(
     Path(id): Path<String>,
     Json(b): Json<Number>,
 ) -> ApiResult<StatusCode> {
-    admin(&me)?;
+    need(&me, user::TALLY)?;
     s.change(|c| {
         let m = c.mixers.iter_mut().find(|m| m.id == id).ok_or("this mixer no longer exists")?;
         match b.number {

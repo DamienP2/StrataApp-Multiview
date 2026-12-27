@@ -7,7 +7,7 @@ access = "/strata/access"
 settings = "/strata/settings"
 
 [requires]
-core = ">=0.5.220, <1"
+core = ">=0.5.222, <1"
 
 [run]
 command = "bin/strata-multiview"
@@ -82,18 +82,72 @@ http = "GET /state"
 
 [[rights]]
 id = "multiview.access"
-group = "Multiview"
 name = "Accès"
 default = true
 
 [[rights]]
 id = "multiview.recall"
-group = "Multiview"
-name = "Rappeler une mémoire et changer une source"
+group = "Exploitation"
+name = "Rappeler une mémoire"
 default = true
+was = ["multiview.edit"]
+
+[[rights]]
+id = "multiview.source"
+group = "Exploitation"
+name = "Changer la source d'une case"
+default = true
+was = ["multiview.recall", "multiview.edit"]
+
+[[rights]]
+id = "multiview.sound"
+group = "Exploitation"
+name = "Choisir le son de l'écran"
+default = true
+was = ["multiview.recall", "multiview.edit"]
+
+[[rights]]
+id = "multiview.timer"
+group = "Exploitation"
+name = "Lancer les chronos"
+default = true
+was = ["multiview.recall", "multiview.edit"]
+
+[[rights]]
+id = "multiview.ack"
+group = "Alarmes"
+name = "Acquitter une alarme"
+default = true
+was = ["multiview.recall", "multiview.edit"]
+
+[[rights]]
+id = "multiview.alarms"
+group = "Alarmes"
+name = "Régler les alarmes"
+default = true
+was = ["multiview.edit"]
 
 [[rights]]
 id = "multiview.edit"
-group = "Multiview"
-name = "Composer les écrans"
+group = "Écrans"
+name = "Modifier un écran"
 default = true
+
+[[rights]]
+id = "multiview.memories"
+group = "Écrans"
+name = "Enregistrer et supprimer des mémoires"
+default = true
+was = ["multiview.edit"]
+
+[[rights]]
+id = "multiview.screens"
+group = "Écrans"
+name = "Créer et supprimer des écrans"
+default = true
+was = ["multiview.edit"]
+
+[[rights]]
+id = "multiview.tally"
+group = "Écrans"
+name = "Régler le tally"

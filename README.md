@@ -53,7 +53,9 @@ NDI, IP, sorties d'Air, de Graphics…), envoyés vers les sorties du Core et vi
 - **Réglages › Multiview › Tally** : Air et Graphics sont suivis tout seuls (Core ≥ 0.5.218). Un
   mélangeur (Kairos…) envoie du TSL 3.1 ou 5.0, en UDP ou TCP, vers le port choisi ; chaque source y a
   son numéro.
-- **Droits** : *Accès*, *Rappeler une mémoire et changer une source*, *Composer les écrans*.
+- **Droits** : un par geste (`src/user.rs`) : rappeler une mémoire, changer une source, choisir le son,
+  lancer les chronos ; acquitter et régler les alarmes ; modifier un écran, ses mémoires, créer et
+  supprimer des écrans, régler le tally.
 - **API** : rappeler une mémoire, changer une source, relancer un compte à rebours.
 
 ## Limites

@@ -38,6 +38,19 @@ fn decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Les droits de Multiview (`[[rights]]` de la fiche), donnés groupe par groupe dans le Core.
+pub const RECALL: &str = "multiview.recall";
+pub const SOURCE: &str = "multiview.source";
+pub const SOUND: &str = "multiview.sound";
+pub const TIMER: &str = "multiview.timer";
+pub const ACK: &str = "multiview.ack";
+pub const ALARMS: &str = "multiview.alarms";
+pub const EDIT: &str = "multiview.edit";
+pub const MEMORIES: &str = "multiview.memories";
+pub const SCREENS: &str = "multiview.screens";
+pub const TALLY: &str = "multiview.tally";
+pub const RIGHTS: [&str; 10] = [RECALL, SOURCE, SOUND, TIMER, ACK, ALARMS, EDIT, MEMORIES, SCREENS, TALLY];
+
 impl User {
     pub fn from_headers(h: &HeaderMap) -> Option<User> {
         let get = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).unwrap_or_default();
@@ -52,18 +65,9 @@ impl User {
         })
     }
 
-    /// Peut-il rappeler une mémoire, changer une source à l'écran ?
-    pub fn recalls(&self) -> bool {
-        self.edits() || self.has("multiview.recall")
-    }
-
-    /// Peut-il modifier les écrans et leurs mémoires ?
-    pub fn edits(&self) -> bool {
-        self.admin || self.has("multiview.edit")
-    }
-
-    fn has(&self, right: &str) -> bool {
-        self.rights.iter().any(|r| r == right)
+    /// A-t-il ce droit ? Un administrateur les a tous.
+    pub fn can(&self, right: &str) -> bool {
+        self.admin || self.rights.iter().any(|r| r == right)
     }
 }
 
@@ -103,10 +107,21 @@ mod tests {
         h.insert("x-strata-user-id", "u1".parse().unwrap());
         h.insert("x-strata-user-name", "Ann%20L%C3%A9vy".parse().unwrap());
         let u = User::from_headers(&h).unwrap();
-        assert_eq!((u.display.as_str(), u.recalls(), u.edits()), ("Ann Lévy", false, false));
+        assert_eq!((u.display.as_str(), u.can(RECALL), u.can(EDIT)), ("Ann Lévy", false, false));
         h.insert("x-strata-rights", "multiview.access,multiview.recall".parse().unwrap());
         let u = User::from_headers(&h).unwrap();
-        assert!(u.recalls() && !u.edits());
+        assert!(u.can(RECALL) && !u.can(EDIT));
         assert_eq!(decode("100%é%"), "100%é%");
+    }
+    /// Les droits vérifiés ici sont ceux de la fiche, ni plus ni moins.
+    #[test]
+    fn the_rights_of_the_manifest() {
+        let ids: Vec<&str> = include_str!("../strata-app.toml")
+            .split("[[rights]]")
+            .skip(1)
+            .filter_map(|b| b.split("id = \"").nth(1)?.split('"').next())
+            .filter(|id| *id != "multiview.access")
+            .collect();
+        assert_eq!(ids, RIGHTS);
     }
 }

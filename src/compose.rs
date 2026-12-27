@@ -4,7 +4,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use crate::{
     alarms::said,
-    feeds::Trouble,
+    feeds::{Level, Trouble},
     model::{Item, Look},
     paint::{rgb, Align, Cache, Canvas, Color, Face, Icon, Sprite, BLACK, WHITE},
     scale::{fit, Fit, Pic, Plan, Rect, Scan},
@@ -29,7 +29,6 @@ const FINE: Color = rgb(0x2fbf71);
 const QUIET: Color = rgb(0x59627c);
 const NAME: Color = rgb(0xf4f6fb);
 const INFO: Color = rgb(0x898c93);
-const MARK: Color = rgb(0x7f879d);
 const SHADOW: Color = rgb(0x080a0f);
 const DIM: Color = rgb(0x9aa1b6);
 const WARN: Color = rgb(0xffc14d);
@@ -73,7 +72,7 @@ pub enum What {
     },
     Logo(Option<Arc<Sprite>>),
     Levels {
-        v: Vec<f32>,
+        v: Vec<Level>,
         /// Combien de canaux.
         n: usize,
         lufs: Option<String>,
@@ -91,7 +90,7 @@ pub struct Tile {
     pub name: String,
     pub tally: Option<Tally>,
     pub format: String,
-    pub levels: Vec<f32>,
+    pub levels: Vec<Level>,
     /// Ce qui ne va pas, et depuis combien de temps.
     pub trouble: Option<(Trouble, String)>,
     pub lufs: Option<String>,
@@ -136,8 +135,8 @@ fn gutter(w: f32, h: f32, look: &Look) -> f32 {
     if look.vu == 0 || look.name != "dessous" {
         return 0.0;
     }
-    let least = 28.0 + 6.0 * look.vu as f32;
     let u = unit(h + 2.0 * GAP as f32);
+    let least = 28.0 + 6.0 * look.vu as f32;
     (w - (h - u) * 16.0 / 9.0).clamp(least, (u * 2.2).max(least)).min(w / 2.0)
 }
 
@@ -275,21 +274,12 @@ impl Cell {
                 }
                 let tall = sh - u / z;
                 let f = |a: f32, b: f32| (tall * a).min(sw * b) * z;
-                let (px, py) = (w as f32 * 0.07, h * 0.05 + if *scale { 4.0 * z } else { 0.0 });
+                let (px, py) = (w as f32 * 0.05, h * 0.03);
                 let (a, b) = (f(0.2, 0.1), f(0.1, 0.05));
                 let tw = if lufs.is_some() { k.width(Face::Mono, a, 0.0, "−88,8") } else { 0.0 };
-                let small = (tall * 0.055).clamp(11.0, 20.0) * z;
-                let mark = if *scale { 5.0 * z + k.width(Face::Semi, small, 0.0, "50") } else { 0.0 };
-                let bars = w as f32 - px * if lufs.is_some() { 3.0 } else { 2.0 } - tw - mark;
+                let bars = w as f32 - px * if lufs.is_some() { 3.0 } else { 2.0 } - tw;
                 let (x, top, long) = (x0 as f32 + px, y + py, h - py * 2.0);
-                let gap = [4.0, 3.0, 2.0][(*n > 2) as usize + (*n > 4) as usize];
-                meters(cv, [x, top, bars, long], *n, v, gap * z, z);
-                if *scale {
-                    for i in 0..=5 {
-                        let (y, said) = (top + long * i as f32 / 5.0, (i * 10).to_string());
-                        cv.text(k, Face::Semi, small, 0.0, x + bars + 5.0 * z, y, Align::Left, MARK, &said);
-                    }
-                }
+                meters(cv, k, [x, top, bars, long], *n, v, *scale, 0.09, z);
                 if let Some(lufs) = lufs {
                     let (r, top) = (x1 as f32 - px, y + h / 2.0 - (a + b) * 0.56);
                     cv.text(k, Face::Mono, a, 0.0, r, top + a * 0.56, Align::Right, WHITE, lufs);
@@ -497,38 +487,19 @@ impl Cell {
             let full = bw + pad * 2.0;
             let x = if t.look.left { px0 as f32 + w as f32 * 0.01 } else { px1 as f32 - w as f32 * 0.01 - full };
             cv.round(x as i32, top as i32, full as i32, (end - top) as i32, [(5.0 * z) as i32; 4], SHADOW, 168);
-            meters(cv, [x + pad, top + pad, bw, end - top - pad * 2.0], n, &t.levels, 3.0 * z, z);
+            meters(cv, k, [x + pad, top + pad, bw, end - top - pad * 2.0], n, &t.levels, false, 0.05, z);
         }
         if place != "sans" {
             self.name(t, place, alarm, cv, k, z);
         }
     }
 
-    /// Les niveaux à côté de l'image, et leur échelle (dB) quand il y a la place.
+    /// Les niveaux à côté de l'image.
     fn gutter(&self, t: &Tile, cv: &mut Canvas, k: &mut Cache, z: f32) {
         let ([x0, _, x1, _], [px0, py0, px1, py1]) = (self.at, self.pic);
         let (l, r) = if t.look.left { (x0, px0) } else { (px1, x1) };
-        let (l, w, big) = (l as f32, (r - l) as f32, self.size.1 > 330.0);
-        let (part, gap) = match (t.look.vu, big) {
-            (2, true) => (0.34, 4.0),
-            (2, false) => (0.46, 4.0),
-            (4, true) => (0.5, 3.0),
-            (4, false) => (0.7, 3.0),
-            (_, true) => (0.62, 2.0),
-            _ => (0.86, 2.0),
-        };
-        let bars = w * part;
-        let mark = if big { 5.0 * z + k.width(Face::Semi, 15.0 * z, 0.0, "50") } else { 0.0 };
-        let x = l + (w - bars - mark) / 2.0;
-        let (top, h) = (py0 as f32 + 10.0 * z, (py1 - py0) as f32 - 20.0 * z);
-        meters(cv, [x, top, bars, h], t.look.vu, &t.levels, gap * z, z);
-        if big {
-            for i in 0..=5 {
-                let y = top + h * i as f32 / 5.0;
-                let said = (i * 10).to_string();
-                cv.text(k, Face::Semi, 15.0 * z, 0.0, x + bars + 5.0 * z, y, Align::Left, MARK, &said);
-            }
-        }
+        let (y, h) = (py0 as f32 + 4.0 * z, (py1 - py0) as f32 - 8.0 * z);
+        meters(cv, k, [l as f32 + 4.0 * z, y, (r - l) as f32 - 8.0 * z, h], t.look.vu, &t.levels, true, 0.035, z);
     }
 
     /// Le bandeau : le nom, puis la sonie et le format ; en alarme, ce qui ne va pas.
@@ -629,26 +600,88 @@ pub fn plan(tile: &mut Tile, i: &Item, k: f32) {
     }
 }
 
-/// Des niveaux côte à côte : vert, orange, rouge ; ce qui n'est pas atteint, presque noir.
-fn meters(cv: &mut Canvas, [x, y, w, h]: [f32; 4], n: usize, v: &[f32], gap: f32, z: f32) {
-    const LIT: [Color; 3] = [rgb(0x1fbf5b), rgb(0xffb020), rgb(0xff4458)];
-    const OFF: [Color; 3] = [rgb(0x0c1e18), rgb(0x231c12), rgb(0x231218)];
-    let bw = (w - gap * (n as f32 - 1.0)) / n as f32;
-    let ends = (2.0 * z).round() as i32;
-    let row = |a: f32| (y + h * (1.0 - a)).round() as i32;
+/// Les vumètres de Probe (`Meters`), élargis à la place qu'ils ont ; les mêmes que `web/src/Vu.tsx`.
+/// Avec l'échelle s'il y a la place : les dB à gauche, le canal au-dessus, leur nombre dessous.
+/// `wide` : la plus grande largeur d'une barre, sur la hauteur.
+#[allow(clippy::too_many_arguments)]
+fn meters(
+    cv: &mut Canvas,
+    k: &mut Cache,
+    [x, y, w, h]: [f32; 4],
+    n: usize,
+    v: &[Level],
+    scale: bool,
+    wide: f32,
+    z: f32,
+) {
+    const SCALE: Color = rgb(0x8d93a5);
+    const TICK: Color = rgb(0x4a5063);
+    const TRACK: Color = rgb(0x161925);
+    const LIT: [(f32, f32, Color); 3] =
+        [(60.0, 9.0, rgb(0x1fcf6e)), (9.0, 1.0, rgb(0xffb020)), (1.0, 0.0, rgb(0xff4458))];
+    const HOLD: Color = rgb(0xf4f6fb);
+    const REF: Color = rgb(0x9fb0ff);
+    let many = n as f32 * 1.17 - 0.17;
+    // Les chiffres laissent aux barres la moitié de la largeur.
+    let part = many * [1.0, 0.6, 0.45][(n > 2) as usize + (n > 4) as usize];
+    let px = (h * 0.05).min(20.0 * z).min(w / (2.35 + part));
+    let side = if scale && px >= 9.5 * z && (w - px * 2.35) / many >= 3.0 * z { px * 2.35 } else { 0.0 };
+    let bw = ((w - side) / many).min((h * wide).max(8.0 * z));
+    let left = x + (w - side - bw * many) / 2.0;
+    let [top, zero, floor, end] = if side > 0.0 { [0.0678, 0.1075, 0.9353, 0.9382] } else { [0.0, 0.0437, 0.997, 1.0] };
+    let at = |d: f32| y + h * (zero + (floor - zero) * d / 60.0);
+    let line = |cv: &mut Canvas, x: f32, d: f32, w: f32, t: f32, c: Color, a: u8| {
+        // Deux points au moins : en entrelacé, un seul n'est que dans une trame. Les crans, eux, sont fins.
+        let t = (h * t).round().max(if c == BLACK { 1.0 } else { (2.0 * z).round() }).max(1.0);
+        let (l, r) = (x.round() as i32, (x + w).round() as i32);
+        cv.shade(l, (at(d) - t / 2.0).round() as i32, r - l, t as i32, c, a);
+    };
+    if side > 0.0 {
+        for d in [0, 6, 12, 20, 30, 40, 50, 60] {
+            let y = at(d as f32) + px * 0.05;
+            cv.text(k, Face::Semi, px, 0.0, left + px * 1.3, y, Align::Right, SCALE, &d.to_string());
+            line(cv, left + px * 1.55, d as f32, px * 0.4, 0.0031, TICK, 255);
+        }
+        for d in [2, 4, 8, 10, 16, 25, 35, 45, 55] {
+            line(cv, left + px * 1.62, d as f32, px * 0.26, 0.0027, TICK, 255);
+        }
+        let said = match v.len() {
+            0 => "–".into(),
+            2 => "2.0".into(),
+            6 => "5.1".into(),
+            8 => "7.1".into(),
+            n => format!("{n}ch"),
+        };
+        let mid = left + side + bw * many / 2.0;
+        cv.text(k, Face::Semi, px * 0.9, 0.0, mid, y + h * 0.975, Align::Center, SCALE, &said);
+    }
     for c in 0..n {
-        let (l, r) = ((x + c as f32 * (bw + gap)).round() as i32, (x + c as f32 * (bw + gap) + bw).round() as i32);
-        let level = v.get(c).copied().unwrap_or(0.0);
-        for (i, (from, to)) in [(0.0, 0.6), (0.6, 0.82), (0.82, 1.0)].into_iter().enumerate() {
-            let lit = level.clamp(from, to);
-            // Les deux bouts sont ronds.
-            let round = |low: i32, high: i32| {
-                let (t, b) = (if high == row(1.0) { ends } else { 0 }, if low == row(0.0) { ends } else { 0 });
-                [t, t, b, b]
-            };
-            let (low, mid, high) = (row(from), row(lit), row(to));
-            cv.round(l, mid, r - l, low - mid, round(low, mid), LIT[i], 255);
-            cv.round(l, high, r - l, mid - high, round(mid, high), OFF[i], 255);
+        let x = left + side + c as f32 * bw * 1.17;
+        let (l, r) = (x.round() as i32, (x + bw).round() as i32);
+        let mut seg =
+            |a: f32, b: f32, c: Color| cv.fill(l, a.round() as i32, r - l, b.round() as i32 - a.round() as i32, c);
+        let (top, end) = (y + h * top, y + h * end);
+        seg(top, end, TRACK);
+        let level = v.get(c).copied().unwrap_or(Level::NONE);
+        if level.peak > -60.0 {
+            let up = (-level.peak).max(0.0);
+            for (low, high, c) in LIT.into_iter().filter(|(low, ..)| up < *low) {
+                seg(at(up.max(high)), if low == 60.0 { end } else { at(low) }, c);
+            }
+        }
+        // Un cran tous les 2 dB, s'ils ne se touchent pas.
+        if at(2.0) - at(0.0) >= 3.0 * z {
+            for d in (2..60).step_by(2) {
+                line(cv, x, d as f32, bw, 0.0023, BLACK, 90);
+            }
+        }
+        line(cv, x, 18.0, bw, 0.0023, REF, 140);
+        if level.hold > -60.0 {
+            line(cv, x, (-level.hold).max(0.0), bw, 0.0039, HOLD, 255);
+        }
+        if side > 0.0 && (n <= 2 || bw >= px * 0.62) {
+            let said = if n == 2 { ["L", "R"][c].into() } else { (c + 1).to_string() };
+            cv.text(k, Face::Semi, px * 0.76, 0.0, x + bw / 2.0, y + h * 0.0465, Align::Center, SCALE, &said);
         }
     }
 }
@@ -708,7 +741,7 @@ mod tests {
             name: "CAM 1".into(),
             tally: Some(Tally::Pgm),
             format: "1080i50".into(),
-            levels: vec![0.7, 0.5],
+            levels: vec![Level::at(-15.0), Level::at(-25.0)],
             trouble: None,
             lufs: Some("−23,1".into()),
             tc: None,
@@ -768,8 +801,20 @@ mod tests {
                 },
                 What::Text { text: "Régie A".into(), align: Align::Left, size: 1.5 },
                 What::Logo(None),
-                What::Levels { v: vec![0.7; 8], n: 8, lufs: Some("−23,1".into()), scale: false, name: None },
-                What::Levels { v: vec![0.7; 8], n: 2, lufs: None, scale: true, name: Some(("CAM 1".into(), true)) },
+                What::Levels {
+                    v: vec![Level::at(-15.0); 8],
+                    n: 8,
+                    lufs: Some("−23,1".into()),
+                    scale: false,
+                    name: None,
+                },
+                What::Levels {
+                    v: vec![Level::at(0.0); 8],
+                    n: 2,
+                    lufs: None,
+                    scale: true,
+                    name: Some(("CAM 1".into(), true)),
+                },
                 What::Alarms(vec![("HF 2".into(), Trouble::Lost, "1:07".into(), false); 6]),
             ]
         };

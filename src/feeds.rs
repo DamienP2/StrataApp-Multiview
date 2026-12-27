@@ -51,11 +51,41 @@ pub fn grain_ns(index: u64, (num, den): (u64, u64)) -> u64 {
     (index as u128 * den as u128 * 1_000_000_000 / num.max(1) as u128) as u64
 }
 
+/// Le niveau d'un canal, en dBFS (comme dans Probe).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Level {
+    /// La crête des 40 dernières ms : elle suit le son, sans redescente.
+    pub peak: f32,
+    /// La plus haute, tenue 2 s.
+    pub hold: f32,
+    /// La crête du dernier bloc.
+    last: f32,
+    since: i64,
+}
+
+impl Level {
+    pub const NONE: Level = Level { peak: -120.0, hold: -120.0, last: -120.0, since: 0 };
+
+    #[cfg(test)]
+    pub fn at(peak: f32) -> Level {
+        Level { peak, hold: peak, ..Level::NONE }
+    }
+
+    /// La crête (0 à 1) d'un bloc de plus.
+    fn push(&mut self, peak: f32, now: i64) {
+        let db = if peak > 1e-6 { 20.0 * peak.log10() } else { -120.0 };
+        self.peak = db.max(self.last);
+        self.last = db;
+        if self.peak >= self.hold || now - self.since > 2000 {
+            (self.hold, self.since) = (self.peak, now);
+        }
+    }
+}
+
 /// Les niveaux d'une source.
 #[derive(Clone, Default)]
 pub struct Levels {
-    /// La crête de chaque canal, de 0 à 1 (−50 à 0 dBFS), qui redescend doucement.
-    pub v: Vec<f32>,
+    pub v: Vec<Level>,
     /// La sonie des trois dernières secondes (LUFS).
     pub lufs: Option<f32>,
 }
@@ -526,15 +556,6 @@ fn dark(p: &Pic) -> bool {
     lit * 50 <= l.len() / 2
 }
 
-/// Une crête (0 à 1 de la pleine échelle) sur l'échelle des niveaux : −50 à 0 dBFS.
-pub fn scale_of(peak: f32) -> f32 {
-    if peak < 1e-3 {
-        0.0
-    } else {
-        ((20.0 * peak.log10() + 50.0) / 50.0).clamp(0.0, 1.0)
-    }
-}
-
 /// La sonie (EBU R 128, trois secondes) des deux premiers canaux.
 struct Loud {
     z: [[f64; 4]; 2],
@@ -658,8 +679,8 @@ pub fn listen(app: &App) {
             }
             let limits = config.alarms.of(&f.source.read().unwrap().key, true);
             for t in from..=tick {
-                // Un bloc de plus que l'image : le son s'écrit par paquets.
-                let start = (t * BLOCK).saturating_sub(f.delay_samples() + 2 * BLOCK);
+                // Le son de l'image montrée ; deux blocs au moins, il s'écrit par paquets.
+                let start = (t * BLOCK).saturating_sub(f.delay_samples().max(2 * BLOCK));
                 let mut all: Vec<Vec<f32>> = Vec::new();
                 for r in e.readers.iter().flatten() {
                     if r.read_at(start, BLOCK as usize, &mut one) {
@@ -680,7 +701,7 @@ pub fn listen(app: &App) {
                     buf.extend(all.iter().take(2).map(|c| c[i]));
                 }
                 let lufs = e.loud.push(&buf, n);
-                hear(&f, &all, lufs);
+                hear(&f, &all, lufs, e.missed);
                 judge(&f, &all, &limits, e);
                 if f.sound.receiver_count() > 0 {
                     let s16 = |v: f32| (v.clamp(-1.0, 1.0) * 32767.0) as i16;
@@ -737,22 +758,25 @@ fn judge(f: &Feed, all: &[Vec<f32>], max: &Limits, e: &mut Ears) {
     *f.minute.write().unwrap() = minute;
 }
 
-/// Les crêtes d'un bloc, et depuis quand rien ne s'entend.
-fn hear(f: &Feed, all: &[Vec<f32>], lufs: Option<f32>) {
+/// Les crêtes d'un bloc, et depuis quand rien ne s'entend. Un bloc pas encore là : les niveaux
+/// restent, le temps de trois.
+fn hear(f: &Feed, all: &[Vec<f32>], lufs: Option<f32>, missed: u32) {
     let mut l = f.levels.write().unwrap();
-    // 20 dB par seconde de descente, sur une échelle de 60 dB.
-    let fall = 20.0 / 60.0 * 0.02;
+    l.lufs = lufs;
+    if (1..=3).contains(&missed) {
+        return;
+    }
+    let now = now_ms();
     let n = all.len().max(l.v.len().min(16));
-    l.v.resize(n, 0.0);
+    l.v.resize(if missed > 0 { n } else { all.len() }, Level::NONE);
     let mut heard = false;
     for (c, v) in l.v.iter_mut().enumerate() {
         let peak = all.get(c).map_or(0.0, |s| s.iter().fold(0f32, |m, x| m.max(x.abs())));
         heard |= peak > 1e-3;
-        *v = scale_of(peak).max(*v - fall);
+        v.push(peak, now);
     }
-    l.lufs = lufs;
     if heard {
-        f.quiet.store(now_ms(), Ordering::Relaxed);
+        f.quiet.store(now, Ordering::Relaxed);
     }
 }
 
@@ -762,9 +786,15 @@ mod tests {
 
     #[test]
     fn levels_and_formats() {
-        assert_eq!(scale_of(0.0), 0.0);
-        assert_eq!(scale_of(1.0), 1.0);
-        assert!((scale_of(0.1) - 0.6).abs() < 0.001);
+        // Le niveau suit le son : un bloc de plus, et il retombe ; la crête reste 2 s.
+        let mut l = Level::NONE;
+        l.push(0.1, 0);
+        l.push(0.0, 20);
+        assert_eq!((l.peak, l.hold), (-20.0, -20.0));
+        l.push(0.01, 40);
+        assert_eq!((l.peak, l.hold), (-40.0, -20.0));
+        l.push(0.01, 2021);
+        assert_eq!((l.peak, l.hold), (-40.0, -40.0));
         assert_eq!(later([23, 59, 59, 20], Duration::from_millis(400)), [0, 0, 0, 5]);
         assert_eq!(format_of(1080, true, (50, 1)), "1080i50");
         assert_eq!(format_of(720, false, (60000, 1001)), "720p59,94");

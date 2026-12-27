@@ -300,6 +300,8 @@ struct Want {
     sources: Vec<String>,
     big: Option<String>,
     listen: Option<String>,
+    /// Les sources dont les vumètres sont montrés.
+    levels: Vec<String>,
 }
 
 impl Want {
@@ -354,15 +356,14 @@ fn moving(app: &App) -> Value {
     let mut src = serde_json::Map::new();
     for i in &c.inputs {
         let Some(f) = app.feeds.get(&i.id) else { continue };
-        let l = f.levels.read().unwrap().clone();
+        let lufs = f.levels.read().unwrap().lufs;
         let bad: Vec<Value> =
             f.troubles(&c.alarms.of(&i.source, true)).into_iter().map(|(t, since)| json!([t, since])).collect();
         let tc = f.timecode(f.latest().as_deref());
         src.insert(
             i.id.clone(),
             json!({
-                "lv": l.v.iter().map(|v| (v * 100.0).round() as u8).collect::<Vec<_>>(),
-                "lufs": l.lufs.map(|v| (v * 10.0).round() / 10.0),
+                "lufs": lufs.map(|v| (v * 10.0).round() / 10.0),
                 "tally": app.tally.of(&i.source, &c.mixers),
                 "f": *f.format.read().unwrap(),
                 "bad": bad,
@@ -390,6 +391,16 @@ fn moving(app: &App) -> Value {
         })
         .collect();
     json!({ "t": "live", "now": now_ms(), "src": src, "el": el, "air": air })
+}
+
+/// Les crêtes de l'instant (dBFS), par source.
+fn levels(app: &App, of: &[String]) -> Value {
+    let one = |id: &String| {
+        let f = app.feeds.get(id)?;
+        let v: Vec<f64> = f.levels.read().unwrap().v.iter().map(|l| (l.peak as f64 * 10.0).round() / 10.0).collect();
+        Some((id.clone(), json!(v)))
+    };
+    json!({ "t": "lv", "v": of.iter().filter_map(one).collect::<serde_json::Map<_, _>>() })
 }
 
 pub async fn open(State(app): State<Arc<App>>, _me: User, ws: WebSocketUpgrade) -> Response {
@@ -423,6 +434,10 @@ async fn show(app: Arc<App>, socket: WebSocket) {
     let mut rev = app.rev.subscribe();
     let mut beat = tokio::time::interval(Duration::from_millis(80));
     beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // Un bloc de son dure 20 ms.
+    let mut fast = tokio::time::interval(Duration::from_millis(20));
+    fast.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut meters: Vec<String> = vec![];
     let mut want: Vec<Key> = vec![];
     let mut slots: Vec<(Key, Arc<Slot>)> = vec![];
     let mut sent: HashMap<Key, u64> = HashMap::new();
@@ -440,6 +455,7 @@ async fn show(app: Arc<App>, socket: WebSocket) {
                 Some(Ok(Message::Text(t))) => {
                     let Ok(w) = serde_json::from_str::<Want>(&t) else { continue };
                     want = w.keys();
+                    meters = w.levels.iter().take(120).cloned().collect();
                     sent.retain(|k, _| want.contains(k));
                     slots = want.iter().map(|k| (k.clone(), app.shots.ask(&app, k))).collect();
                     let same = sound.as_ref().map(|(id, _): &(String, _)| id.clone()) == w.listen;
@@ -469,6 +485,11 @@ async fn show(app: Arc<App>, socket: WebSocket) {
                     }
                 }
                 if sink.send(Message::Text(moving(&app).to_string().into())).await.is_err() {
+                    return;
+                }
+            }
+            _ = fast.tick(), if !meters.is_empty() => {
+                if sink.send(Message::Text(levels(&app, &meters).to_string().into())).await.is_err() {
                     return;
                 }
             }

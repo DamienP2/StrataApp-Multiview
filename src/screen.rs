@@ -375,7 +375,7 @@ fn cells(app: &App, c: &Config, s: &Screen, k: f32, t: u64, field: u64, kept: &m
                     v: l.v,
                     n: i.o.vu.as_deref().and_then(|n| n.parse().ok()).filter(|n| *n > 0).unwrap_or(8),
                     lufs: (i.o.lufs.as_deref() != Some("non")).then(|| l.lufs.map_or("−∞".into(), lufs)),
-                    scale: i.o.scale == Some(true),
+                    scale: i.o.scale != Some(false),
                     name: i
                         .o
                         .name

@@ -40,7 +40,8 @@ NDI, IP, sorties d'Air, de Graphics…), envoyés vers les sorties du Core et vi
 
 - **Source en alarme** : la source qui a un problème, en grand ; plusieurs : tour à tour (5 s) ou la
   dernière. Acquittée, elle s'en va. Sans alarme : rien, ou une source choisie.
-- **Niveaux** : 2, 4 ou 8 canaux, échelle, loudness, nom.
+- **Niveaux** : 2, 4 ou 8 canaux, échelle, loudness, nom. Les vumètres sont ceux de Probe : la crête des
+  40 dernières ms, sans redescente, et la plus haute tenue 2 s.
 - **Conducteur Air** : ce qui passe, ce qui en reste, puis les suivants avec leur heure et leur durée
   (Air ≥ 0.5.48) ; sur une ligne quand l'élément est large et bas.
 

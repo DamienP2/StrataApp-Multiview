@@ -1,8 +1,9 @@
 // L'écran dans l'éditeur : les mêmes mesures que l'image composée (`src/compose.rs`).
-import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Check, Image, Plus, TriangleAlert } from 'lucide-react';
 import { useLive, useSource, useView, type Alarm, type Rundown } from './live';
 import { look, type Item, type Opt } from './model';
+import { Vu } from './Vu';
 import { hms, seconds, span } from './util';
 
 /** Une source en direct. */
@@ -15,11 +16,6 @@ export function Picture({ id, big }: { id: string; big?: boolean }) {
 export function Output({ id, full }: { id: string; full?: boolean }) {
   const ref = useView(1, id, full);
   return <canvas ref={ref} className="view" />;
-}
-
-function Vu({ n, id }: { n: number; id?: string }) {
-  const lv = useLive((s) => (id ? s.src[id]?.lv : undefined)) ?? [];
-  return <span className="mvu" style={{ gap: n > 4 ? 2 : n > 2 ? 3 : 4 }}>{Array.from({ length: n }, (_, c) => <i key={c} style={{ '--v': (lv[c] ?? 0) / 100 } as CSSProperties}><b /></i>)}</span>;
 }
 
 export const SAID = { lost: 'Pas de signal', black: 'Image noire', frozen: 'Image figée', silent: 'Silence', left: 'Voie gauche absente', right: 'Voie droite absente', hot: 'Trop fort', loud: 'Loudness' } as const;
@@ -41,7 +37,7 @@ function Source({ i, base, of }: { i: Item; base: Partial<Opt>; of?: Alarm }) {
   const o = look(i, base);
   if (!s) return <div className="mt-empty"><Plus size={Math.min(90, i.h / 4)} /></div>;
   const u = unit(i.h), g = gap(i), w = i.w - 2 * g, h = i.h - 2 * g, n = +o.vu;
-  const below = o.name === 'dessous', big = i.h > 330;
+  const below = o.name === 'dessous';
   const least = 28 + 6 * n;
   const side = n && below ? Math.min(w / 2, Math.max(least, Math.min(Math.max(least, u * 2.2), w - ((h - u) * 16) / 9))) : 0;
   const t = m?.tally ?? '';
@@ -49,7 +45,6 @@ function Source({ i, base, of }: { i: Item; base: Partial<Opt>; of?: Alarm }) {
   const lost = bad?.[0] === 'lost';
   const alarm = o.alarm ? bad : undefined;
   const place = o.name === 'sans' && alarm ? 'bas' : o.name;
-  const part = (n > 4 ? [0.86, 0.62] : n > 2 ? [0.7, 0.5] : [0.46, 0.34])[+big];
   const lufs = m?.lufs != null && (o.lufs === 'oui' || (o.lufs === 'antenne' && t === 'pgm')) ? `${loud(m.lufs)} LUFS` : '';
   return (
     <div className={`tile${o.crop === 'remplir' ? ' fill' : ''}`}>
@@ -61,7 +56,7 @@ function Source({ i, base, of }: { i: Item; base: Partial<Opt>; of?: Alarm }) {
         {o.tc && m?.tc && <span className="tag tc" style={{ fontSize: u * 0.55, marginTop: o.name === 'haut' ? u : 0 }}>{m.tc.map(two).join(':')}</span>}
         {!below && n > 0 && <span className={`vus ${o.side}`} style={{ width: n * Math.max(9, i.w * 0.013), top: o.name === 'haut' ? `calc(4% + ${u}px)` : undefined, bottom: place === 'bas' ? `calc(4% + ${u}px)` : undefined }}><Vu n={n} id={s.id} /></span>}
       </div>
-      {side > 0 && <div className="cg" style={{ [o.side === 'gauche' ? 'left' : 'right']: 0, width: side, bottom: u }}><span style={{ width: side * part }}><Vu n={n} id={s.id} /></span>{big && <span className="sc">{[0, 10, 20, 30, 40, 50].map((d) => <em key={d}>{d}</em>)}</span>}</div>}
+      {side > 0 && <div className="cg" style={{ [o.side === 'gauche' ? 'left' : 'right']: 0, width: side, bottom: u }}><Vu n={n} id={s.id} scale wide={0.035} /></div>}
       {place !== 'sans' && (
         <div className={`umd ${place} ${alarm ? (mild(alarm[0]) ? 'mild' : 'lost') : o.tally === 'bandeau' ? t : ''}`} style={{ height: u, fontSize: u * 0.6 }}>
           {t && o.tally === 'voyant' && <i className={`ondot ${t}`} />}<b>{o.label || s.name}</b>
@@ -139,12 +134,11 @@ function Levels({ i }: { i: Item }) {
   const named = !!i.o.name && i.o.name !== 'sans', loudness = i.o.lufs !== 'non';
   const g = gap(i), u = named ? unit(i.h) : 0, w = i.w - 2 * g, h = i.h - 2 * g - u, tall = i.h - u;
   const f = (a: number, b: number) => Math.min(tall * a, i.w * b);
-  const small = Math.max(11, Math.min(20, tall * 0.055));
   return (
     <div className="el">
       {named && <div className={`umd ${i.o.name === 'haut' ? 'haut' : ''}`} style={{ height: u, fontSize: unit(i.h) * 0.6, background: '#181c28' }}><b>{i.o.label || s?.name}</b></div>}
-      <div className="vuel" style={{ top: i.o.name === 'haut' ? u : 0, height: h, padding: `${h * 0.05 + (i.o.scale ? 4 : 0)}px ${w * 0.07}px`, gap: w * 0.07 }}>
-        <span className="lvl"><Vu n={+(i.o.vu ?? 8)} id={i.s} />{i.o.scale && <span className="sc" style={{ width: 5 + small * 1.24 }}>{[0, 10, 20, 30, 40, 50].map((d) => <em key={d} style={{ fontSize: small }}>{d}</em>)}</span>}</span>
+      <div className="vuel" style={{ top: i.o.name === 'haut' ? u : 0, height: h, padding: `${h * 0.03}px ${w * 0.05}px`, gap: w * 0.05 }}>
+        <span className="lvl"><Vu n={+(i.o.vu ?? 8)} id={i.s} scale={i.o.scale !== false} wide={0.09} /></span>
         {loudness && <b className="num" style={{ fontSize: f(0.2, 0.1) }}>{lufs == null ? '−∞' : loud(lufs)}<small style={{ fontSize: f(0.1, 0.05) }}>LUFS</small></b>}
       </div>
     </div>

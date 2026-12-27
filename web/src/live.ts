@@ -20,8 +20,6 @@ export interface Alarm {
 }
 export type Tally = 'pgm' | 'pvw';
 export interface Moving {
-  /** Les niveaux, de 0 à 100. */
-  lv: number[];
   lufs: number | null;
   tally: Tally | null;
   f: string;
@@ -63,6 +61,32 @@ const wide = new Map<string, number>();
 let ws: WebSocket | null = null;
 let due = 0;
 
+/** Les vumètres montrés, par source ; leurs niveaux (dBFS), et quand les montrer. */
+const metered = new Map<string, number>();
+const levels = new Map<string, [number, number[]][]>();
+
+/** Une source dont les niveaux sont montrés ; rend de quoi arrêter. */
+export function meter(id: string) {
+  metered.set(id, (metered.get(id) ?? 0) + 1);
+  ask();
+  return () => {
+    const n = metered.get(id)! - 1;
+    if (n) metered.set(id, n);
+    else {
+      metered.delete(id);
+      levels.delete(id);
+    }
+    ask();
+  };
+}
+
+/** Les niveaux d'une source à cet instant ; rien depuis une demi-seconde : aucun. */
+export function heard(id: string, now: number) {
+  const q = levels.get(id);
+  while (q && q.length > 1 && q[1][0] <= now) q.shift();
+  return q?.length && now - q[0][0] < 500 ? q[0][1] : undefined;
+}
+
 function ask() {
   if (due) return;
   due = window.setTimeout(() => {
@@ -77,7 +101,7 @@ function ask() {
       else if (k[0] === '2') sources.push(id);
       else big = id;
     }
-    ws.send(JSON.stringify({ screens, sources, big, listen: useLive.getState().solo }));
+    ws.send(JSON.stringify({ screens, sources, big, listen: useLive.getState().solo, levels: [...metered.keys()] }));
   }, 20);
 }
 
@@ -202,6 +226,17 @@ export function connect() {
       if (typeof e.data === 'string') {
         const { t, list, ...m } = JSON.parse(e.data);
         if (t === 'state') useLive.setState({ ...m, loaded: true });
+        else if (t === 'lv') {
+          const now = performance.now(), { solo } = useLive.getState();
+          for (const [id, v] of Object.entries(m.v as Record<string, number[]>)) {
+            // La source qu'on écoute : ses niveaux avec le son qui sort, pas avec celui qui arrive.
+            const late = id === solo && audio ? Math.max(0, at - audio.currentTime + (audio.outputLatency || 0)) * 1000 : 0;
+            const q = levels.get(id) ?? [];
+            q.push([now + late, v]);
+            if (q.length > 50) q.shift();
+            levels.set(id, q);
+          }
+        }
         else if (t === 'alarms') useLive.setState({ alarms: list });
         else useLive.setState(m);
         return;

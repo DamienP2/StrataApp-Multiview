@@ -144,7 +144,7 @@ export function Editor({ draft, set, head, link }: { draft: Draft; set: (d: Draf
             <span>Nom</span><Seg v={one.o.name === 'haut' || one.o.name === 'bas' ? one.o.name : 'sans'} o={[['bas', 'Bas'], ['haut', 'Haut'], ['sans', 'Sans']]} on={(v) => setO({ name: v })} />
             {(one.o.name === 'haut' || one.o.name === 'bas') && <><span>Nom affiché</span><input className="inp" maxLength={60} placeholder={s?.name} value={one.o.label ?? ''} onChange={(e) => setO({ label: e.target.value })} /></>}
             <span>Canaux</span><Seg v={one.o.vu ?? '8'} o={[['2', '2'], ['4', '4'], ['8', '8']]} on={(v) => setO({ vu: v })} />
-            <span>Échelle</span><Seg v={one.o.scale ? 'oui' : 'non'} o={WITH} on={(v) => setO({ scale: v === 'oui' })} />
+            <span>Échelle</span><Seg v={one.o.scale === false ? 'non' : 'oui'} o={WITH} on={(v) => setO({ scale: v === 'oui' ? undefined : false })} />
             <span>Loudness</span><Seg v={one.o.lufs === 'non' ? 'non' : 'oui'} o={WITH} on={(v) => setO({ lufs: v })} /></>}
           {one.k === 'bad' && <><span>Plusieurs</span><Seg v={one.style ?? 'tour'} o={[['tour', 'Tour à tour'], ['last', 'La dernière']]} on={(v) => edit({ style: v })} /><span>Sans alarme</span><Dropdown value={one.s ?? ''} options={[{ value: '', label: 'Rien' }, ...sources.map((x) => ({ value: x.id, label: x.name, detail: x.kind }))]} onChange={(v) => edit({ s: v || undefined })} /></>}
           {one.k === 'logo' && <><span>Image</span><button type="button" className="btn" onClick={() => file.current?.click()}>Choisir</button><span>Cadrage</span><Seg v={one.o.crop ?? 'entiere'} o={[['entiere', 'Entière'], ['remplir', 'Remplir']]} on={(v) => setO({ crop: v })} /></>}
